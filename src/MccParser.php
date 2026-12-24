@@ -27,6 +27,7 @@ class MccDocument
 {
     /** @var MccUe[] */
     public array $ues = [];
+    public string $semestre = '';   // 'S3' | 'S4' — semestre majoritaire du fichier
     /** @var string[] */
     public array $warnings = [];
 }
@@ -153,6 +154,14 @@ class MccParser
         }
 
         $this->checkCoherences($doc);
+        // Semestre majoritaire du document (un MCC contient les 2 semestres ;
+        // on retient le premier rencontré, qui est le semestre 3 en pratique).
+        $compte = [];
+        foreach ($doc->ues as $u) {
+            $compte[$u->semestre] = ($compte[$u->semestre] ?? 0) + 1;
+        }
+        arsort($compte);
+        $doc->semestre = (string) array_key_first($compte);
         return $doc;
     }
 

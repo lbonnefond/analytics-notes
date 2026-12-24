@@ -68,7 +68,7 @@ final class ApofileParser
 
     /* ============================== ANALYSE ============================== */
 
-    public function analyze(array $redoublantIds = []): array
+    public function analyze(array $redoublantIds = [], array $mccDocs = []): array
     {
         $this->parseFileNameMeta();
         $this->parseObjetCell();
@@ -99,16 +99,17 @@ final class ApofileParser
 
         $students = $this->readStudents($matrix);
 
-        // Recalcul MCC (si des fichiers MCC ont été fournis — à brancher sur
-        // l'upload multi-MCC du commit 4 ; $mccDocs sera alors non vide).
+        // Recalcul via MCC (si des fichiers MCC ont été téléversés).
         $recalculs = null;
-        if (!empty($mccDocs)) {
+        if ($mccDocs !== []) {
+            $semestrePv = $this->meta['fileNameParsed']['semestre'] ?? '';
             $pipeline = new RecalculPipeline();
             $recalculs = $pipeline->recalculerTous(
                 $students,
                 $mccDocs,
-                $this->meta['decisionsJury'] ?? [],
-                $this->ueNames()
+                [],               // décisions jury (saisie manuelle, commit 5)
+                $this->ueNames(),
+                (string) $semestrePv
             );
         }
 
@@ -153,6 +154,7 @@ final class ApofileParser
             'warnings' => $this->warnings,
             'semBorderline' => $this->computeSemBorderline($students),
             'anomalies' => $this->detectAnomalies($students),
+            'recalculs' => $recalculs,
         ];
     }
 

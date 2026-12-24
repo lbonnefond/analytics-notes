@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use AnalyticsNotes\ApofileParser;
 use AnalyticsNotes\RedoublantsLoader;
+use AnalyticsNotes\MccParser;
 
 require __DIR__ . '/../../vendor/autoload.php';
 
@@ -53,7 +54,12 @@ if (!move_uploaded_file($file['tmp_name'], $tmp)) {
 
 try {
     [$redouIds, $redouSource] = loadRedoublants($storage);
-    $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds);
+    $mccWarnings = [];
+    $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
+    $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs);
+    if ($mccWarnings !== []) {
+        $analysis['warnings'] = array_merge($analysis['warnings'], $mccWarnings);
+    }
     if ($redouSource !== null) {
         $analysis['meta']['redoublantSource'] = $redouSource;
     }
@@ -114,13 +120,66 @@ function loadRedoublants(string $storage): array
     if (trim($manual) !== '') {
         $ids = array_values(array_unique(array_filter(
             array_map('trim', preg_split('/[\s,;]+/', $manual)),
-            static fn (string $s): bool => $s !== ''
+            static fn(string $s): bool => $s !== ''
         )));
 
         return [$ids, 'saisie manuelle'];
     }
 
     return [[], null];
+}
+
+/**
+ * Téléverse et parse les fichiers MCC optionnels (champ mccFiles[]).
+ * Les avertissements non bloquants (garde-fous Σcoef = ECTS, fichiers
+ * illisibles) sont collectés par référence, jamais fatals.
+ *
+ * @param string[] &$mccWarnings
+ * @return \AnalyticsNotes\MccDocument[]
+ */
+function loadMccDocs(string $storage, string $token, array &$mccWarnings): array
+{
+    $docs = [];
+    $mccWarnings = [];
+    if (empty($_FILES['mccFiles']) || !is_array($_FILES['mccFiles']['name'] ?? null)) {
+        return $docs;
+    }
+    $parser = new MccParser();
+    foreach ($_FILES['mccFiles']['name'] as $i => $name) {
+        $name = basename((string) $name);
+        $err = (int) ($_FILES['mccFiles']['error'][$i] ?? UPLOAD_ERR_NO_FILE);
+        if ($err !== UPLOAD_ERR_OK) {
+            $mccWarnings[] = 'MCC « ' . $name . ' » : téléversement impossible (code ' . $err . ').';
+            continue;
+        }
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['xls', 'xlsx'], true)) {
+            $mccWarnings[] = 'MCC « ' . $name . ' » : format non supporté (.xls ou .xlsx).';
+            continue;
+        }
+        $tmpM = $storage . '/mcc_' . $token . '_' . $i . '.' . $ext;
+        if (!move_uploaded_file($_FILES['mccFiles']['tmp_name'][$i], $tmpM)) {
+            $mccWarnings[] = 'MCC « ' . $name . ' » : déplacement du fichier temporaire impossible.';
+            continue;
+        }
+        try {
+            $doc = $parser->parseFile($tmpM);
+        } catch (Throwable $e) {
+            @unlink($tmpM);
+            $mccWarnings[] = 'MCC « ' . $name . ' » : lecture impossible — ' . $e->getMessage();
+            continue;
+        }
+        @unlink($tmpM);
+        if ($doc->ues === []) {
+            $mccWarnings[] = 'MCC « ' . $name . ' » : aucune UE détectée — ignoré.';
+            continue;
+        }
+        foreach ($doc->warnings as $w) {
+            $mccWarnings[] = 'MCC « ' . $name . ' » : ' . $w;
+        }
+        $docs[] = $doc;
+    }
+    return $docs;
 }
 
 function cleanStorage(string $dir, int $maxAgeSec): void

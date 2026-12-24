@@ -51,7 +51,7 @@ class RecalculPipeline
     /**
      * @param array<string, mixed> $student un élément de $analyse['students']
      */
-    public function recalculerEtudiant(array $student, array $mccDocs, array $decisionsJury = [], array $ueNames = []): ?array
+    public function recalculerEtudiant(array $student, array $mccDocs, array $decisionsJury = [], array $ueNames = [], string $semestrePv = ''): ?array
     {
         $resultat = [
             'ues' => [],            // parallèle à $student['ues'] (null = pas de recalcul)
@@ -59,12 +59,26 @@ class RecalculPipeline
             'avertissements' => [],
         ];
 
-        // UE du semestre du PV : on garde UE/EC (pas les Matières seules).
+        // UE du semestre du PV uniquement : un PV ne porte qu'un semestre,
+        // le MCC en contient deux (S3 + S4). Si le semestre du document est
+        // connu et différent du semestre du PV, on écarte le document.
         $mccUes = [];
         foreach ($mccDocs as $doc) {
+            if (
+                $semestrePv !== '' && $doc->semestre !== ''
+                && strcasecmp($doc->semestre, $semestrePv) !== 0
+            ) {
+                continue;
+            }
             foreach ($doc->ues as $u) {
-                // UE/EC, ou Matière qui porte des épreuves (choix d'option :
-                // le PV pointe la matière réellement choisie, ex. VIA2CMEN).
+                // UE/EC du semestre du document, ou Matière qui porte des
+                // épreuves (choix d'option : le PV pointe la matière réelle).
+                if (
+                    $u->semestre !== '' && $semestrePv !== ''
+                    && strcasecmp($u->semestre, $semestrePv) !== 0
+                ) {
+                    continue;
+                }
                 if ($u->nature !== 'Matière' || $u->examens !== []) {
                     $mccUes[] = $u;
                 }

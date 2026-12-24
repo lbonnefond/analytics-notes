@@ -5,6 +5,7 @@ declare(strict_types=1);
 use AnalyticsNotes\ApofileParser;
 use AnalyticsNotes\GlobalAggregator;
 use AnalyticsNotes\RedoublantsLoader;
+use AnalyticsNotes\MccParser;
 
 require __DIR__ . '/../../vendor/autoload.php';
 
@@ -72,6 +73,10 @@ if (!is_dir($storage) && !mkdir($storage, 0775, true)) {
 
 $token = bin2hex(random_bytes(16));
 $groupFiles = [];
+// MCC optionnels : parsés UNE fois (valables pour tous les parcours du lot,
+// le rejet précoce garantissant une cohorte de semestre unique).
+$mccDocs = [];
+$mccWarnings = [];
 
 try {
     foreach ($names as $i => $name) {
@@ -94,8 +99,10 @@ try {
     $groups = [];
     $keys = [];
     $warnings = [];
+    $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
+    $warnings = array_merge($warnings, $mccWarnings);
     foreach ($groupFiles as $tmp => $orig) {
-        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds);
+        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs);
         @unlink($tmp);
 
         $fn = $analysis['meta']['fileNameParsed'] ?? null;
@@ -196,7 +203,7 @@ echo json_encode([
     'token' => $token,
     'meta' => $multi['meta'],
     'groups' => array_map(
-        static fn (array $g): array => ['label' => $g['label'], 'fileName' => $g['fileName']],
+        static fn(array $g): array => ['label' => $g['label'], 'fileName' => $g['fileName']],
         $multi['groups']
     ),
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -230,7 +237,7 @@ function loadRedoublants(string $storage): array
     if (trim($manual) !== '') {
         $ids = array_values(array_unique(array_filter(
             array_map('trim', preg_split('/[\s,;]+/', $manual)),
-            static fn (string $s): bool => $s !== ''
+            static fn(string $s): bool => $s !== ''
         )));
 
         return [$ids, 'saisie manuelle'];
