@@ -208,6 +208,40 @@ echo json_encode([
     ),
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
+function loadMccDocs(string $storage, string $token, array &$warnings): array
+{
+    $f = $_FILES['mccFiles'] ?? null;
+    if ($f === null || !is_array($f) || empty($f['name'])) {
+        return []; // pas de MCC : analyse normale, notes PV uniquement
+    }
+
+    $docs = [];
+    $names = $f['name'];
+    foreach ($names as $i => $name) {
+        if (($f['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            $warnings[] = 'Fichier MCC « ' . basename((string) $name) . ' » : erreur de téléversement — ignoré.';
+            continue;
+        }
+        $tmp = $storage . '/' . $token . '_mcc_' . $i . '.upload';
+        if (!move_uploaded_file($f['tmp_name'][$i], $tmp)) {
+            $warnings[] = 'Fichier MCC « ' . basename((string) $name) . ' » : déplacement impossible — ignoré.';
+            continue;
+        }
+        try {
+            $doc = (new MccParser())->parseFile($tmp);
+            foreach ($doc->warnings as $w) {
+                $warnings[] = 'MCC « ' . basename((string) $name) . ' » : ' . $w;
+            }
+            $docs[] = $doc;
+        } catch (\Throwable $e) {
+            $warnings[] = 'MCC « ' . basename((string) $name) . ' » : lecture impossible (' . $e->getMessage() . ') — ignoré.';
+        } finally {
+            @unlink($tmp);
+        }
+    }
+    return $docs;
+}
+
 function loadRedoublants(string $storage): array
 {
     $f = $_FILES['redoufile'] ?? null;
