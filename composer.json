@@ -10,6 +10,9 @@
     "autoload": {
         "psr-4": {
             "AnalyticsNotes\\": "src/"
-        }
+        },
+        "classmap": [
+            "src/"
+        ]
     }
 }
