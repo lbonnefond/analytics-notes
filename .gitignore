@@ -12,6 +12,7 @@
 /APO_*.xlsx
 /_absences.xlsx
 /*.xlsx
+/tests/fixtures/*.xls
 
 # Environnement
 /.env
