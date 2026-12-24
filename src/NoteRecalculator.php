@@ -73,9 +73,13 @@ class NoteRecalculator
         $nNotes = 0;
 
         foreach ($uePv['examens'] as $i => $epPv) {
-            $res = ['libelle' => $epPv['libelle'], 'note_pv' => $epPv['note'],
-                    'statut_pv' => $epPv['statut'], 'note_recalc' => null,
-                    'traitement' => null];
+            $res = [
+                'libelle' => $epPv['libelle'],
+                'note_pv' => $epPv['note'],
+                'statut_pv' => $epPv['statut'],
+                'note_recalc' => null,
+                'traitement' => null
+            ];
 
             $app = $appariements[$i] ?? null;
 
@@ -84,7 +88,8 @@ class NoteRecalculator
                 $res['traitement'] = 'non_matchee';
                 $sortie['avertissements'][] = sprintf(
                     'Épreuve PV « %s » sans correspondance MCC — saisie manuelle requise',
-                    $epPv['libelle']);
+                    $epPv['libelle']
+                );
                 $sortie['examens'][] = $res;
                 continue;
             }
@@ -119,7 +124,8 @@ class NoteRecalculator
                     $res['traitement'] = 'manquante_exclue';
                     $sortie['avertissements'][] = sprintf(
                         'Épreuve « %s » renseignée ni note ni absence — exclue du calcul',
-                        $epPv['libelle']);
+                        $epPv['libelle']
+                    );
                 }
             } else { // AC
                 if ($epPv['statut'] === self::ST_ABI) {
@@ -141,16 +147,33 @@ class NoteRecalculator
                         $res['traitement'] = 'abj_ac_def_par_defaut';
                         $sortie['avertissements'][] = sprintf(
                             'AC+ABJ « %s » : DEF par défaut (règlement), décision jury requise',
-                            $epPv['libelle']);
+                            $epPv['libelle']
+                        );
                     }
                 } else { // ST_VIDE
                     $res['traitement'] = 'manquante_exclue';
                     $sortie['avertissements'][] = sprintf(
                         'Épreuve « %s » renseignée ni note ni absence — exclue du calcul',
-                        $epPv['libelle']);
+                        $epPv['libelle']
+                    );
                 }
             }
             $sortie['examens'][] = $res;
+        }
+
+        // Toutes les épreuves renseignées sont des absences (ABI/ABJ/DIS) sans aucune
+        // note réelle → absence à toutes les évaluations = défaillance UE (et semestre).
+        $nAbseences = 0;
+        foreach ($uePv['examens'] as $ep) {
+            if (in_array($ep['statut'], [self::ST_ABI, self::ST_ABJ], true)) {
+                $nAbseences++;
+            }
+        }
+        if ($nAbseences > 0 && $nNotes === 0 && $notes === []) {
+            $sortie['statut'] = 'DEF';
+            $sortie['avertissements'][] = 'Toutes les épreuves sont en absence — défaillance UE et semestre';
+            $sortie['moyenne'] = null;
+            return $sortie;
         }
 
         // --- Toutes cases vides : cas légitime (UE acquise session précédente) ---
@@ -177,8 +200,12 @@ class NoteRecalculator
         }
 
         // --- Moyenne pondérée (Σ note×coef / Σ coef) ---
-        $somC = 0.0; $somN = 0.0;
-        foreach ($notes as $n) { $somC += $n['coef']; $somN += $n['note'] * $n['coef']; }
+        $somC = 0.0;
+        $somN = 0.0;
+        foreach ($notes as $n) {
+            $somC += $n['coef'];
+            $somN += $n['note'] * $n['coef'];
+        }
         $sortie['moyenne'] = $somC > 0 ? $somN / $somC : null;
         $sortie['statut'] = $sortie['moyenne'] >= 10 ? 'ACQ' : 'report';
         return $sortie;
@@ -192,7 +219,8 @@ class NoteRecalculator
      */
     public function recSemestre(array $ues): array
     {
-        $somC = 0.0; $somN = 0.0;
+        $somC = 0.0;
+        $somN = 0.0;
         foreach ($ues as $u) {
             if ($u['statut'] === 'DEF') {
                 return ['statut' => 'DEF', 'moyenne' => null];
@@ -212,8 +240,10 @@ class NoteRecalculator
 
     private function moyennePv(array $uePv): ?float
     {
-        $vals = array_filter($uePv['examens'],
-            static fn($e) => $e['statut'] === self::ST_NOTE && $e['note'] !== null);
+        $vals = array_filter(
+            $uePv['examens'],
+            static fn($e) => $e['statut'] === self::ST_NOTE && $e['note'] !== null
+        );
         return $vals ? array_sum(array_column($vals, 'note')) / count($vals) : null;
     }
 
