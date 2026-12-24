@@ -63,7 +63,9 @@ class RecalculPipeline
         $mccUes = [];
         foreach ($mccDocs as $doc) {
             foreach ($doc->ues as $u) {
-                if ($u->nature !== 'Matière') {
+                // UE/EC, ou Matière qui porte des épreuves (choix d'option :
+                // le PV pointe la matière réellement choisie, ex. VIA2CMEN).
+                if ($u->nature !== 'Matière' || $u->examens !== []) {
                     $mccUes[] = $u;
                 }
             }
@@ -78,6 +80,8 @@ class RecalculPipeline
         $somC = 0.0;
         $somN = 0.0;
         $toutesRecalc = true;
+        $ueManquantes = 0;
+        $semestreDef = false;
 
         foreach ($student['ues'] as $i => $uePv) {
             $exams = $uePv['exams'] ?? [];
@@ -92,8 +96,9 @@ class RecalculPipeline
                 }
             }
             if ($notesExistantes === 0) {
+                // UE entièrement vide : option non choisie, etc. — hors
+                // recalcul, mais n'empêche pas le calcul du semestre.
                 $resultat['ues'][$i] = null;
-                $toutesRecalc = false;
                 continue;
             }
 
@@ -101,8 +106,19 @@ class RecalculPipeline
             // note déjà figée, hors recalcul (l'anomalie '1 note' déjà
             // couverte par detectAnomalies ne s'applique pas ici).
             if (!empty($uePv['sessionPrecedente'])) {
+                // Note acquise en session précédente : figée, hors recalcul,
+                // mais intégrée au semestre avec sa note PV (elle y compte).
                 $resultat['ues'][$i] = null;
-                $toutesRecalc = false;
+                $appPrev = $appairages[$i];
+                if (
+                    $appPrev['mcc'] !== null && $uePv['note'] !== null
+                    && ($appPrev['mcc']->ects ?? 0) > 0
+                ) {
+                    $somC += $appPrev['mcc']->ects;
+                    $somN += $uePv['note'] * $appPrev['mcc']->ects;
+                } else {
+                    $ueManquantes++;
+                }
                 continue;
             }
 
@@ -150,6 +166,31 @@ class RecalculPipeline
                 $r['examens'][$k]['appariement_statut'] = $ap['statut'] ?? 'echec';
             }
 
+            // Signal suspect : épreuve appariée par similarité/position uniquement
+            // ET écart important avec la note d'UE du PV → mauvais appariement
+            // probable (ex. « Présence et participation en TD » SC 0,5 attribué
+            // à une note CC1 qui est un écrit AC 1,25).
+            $nSuggeres = 0;
+            foreach ($r['examens'] as $ep) {
+                if (($ep['appariement_statut'] ?? '') === MccMatcher::STATUT_SUGGERE) {
+                    $nSuggeres++;
+                }
+            }
+            if (
+                $nSuggeres > 0 && $r['moyenne'] !== null && $uePv['note'] !== null
+                && abs($r['moyenne'] - $uePv['note']) > 0.5
+            ) {
+                $resultat['avertissements'][] = sprintf(
+                    'UE « %s » : écart %.3f avec la note PV (%.3f vs %.3f) — '
+                    . 'appariement d\'épreuves à vérifier (%d suggestions)',
+                    $codeUe,
+                    abs($r['moyenne'] - $uePv['note']),
+                    $r['moyenne'],
+                    $uePv['note'],
+                    $nSuggeres
+                );
+            }
+
             $resultat['ues'][$i] = $r;
             $resultat['avertissements'] = array_merge(
                 $resultat['avertissements'],
@@ -159,13 +200,18 @@ class RecalculPipeline
             if ($r['recalculable'] && $r['statut'] !== null) {
                 // UE en DEF (ou pending) : le semestre sera DEF, sans moyenne.
                 if ($r['statut'] === 'DEF') {
+                    // UE défaillante → semestre DEF sans moyenne (l'absence à
+                    // toutes les évaluations équivaut à une défaillance à l'UE,
+                    // ni l'UE ni le semestre ne sont validés). Les UE
+                    // suivantes sont quand même annotées, juste exclues de la
+                    // moyenne de semestre.
                     $resultat['semestre'] = [
                         'statut' => 'DEF',
                         'moyenne' => null,
                         'defaut' => (bool) $r['defaut']
                     ];
-                    $toutesRecalc = false; // moyenne semestre meaningless
-                    break;
+                    $semestreDef = true;
+                    continue;
                 }
                 if ($r['moyenne'] !== null && ($mccUe->ects ?? 0) > 0) {
                     $somC += $mccUe->ects;
@@ -176,7 +222,7 @@ class RecalculPipeline
             }
         }
 
-        if ($resultat['semestre'] === null && $somC > 0.0) {
+        if ($resultat['semestre'] === null && $somC > 0.0 && $ueManquantes === 0) {
             $moy = $somN / $somC;
             $resultat['semestre'] = [
                 'statut' => $moy >= 10 ? 'ACQ' : 'report',
@@ -184,7 +230,10 @@ class RecalculPipeline
                 'defaut' => false,
             ];
         } elseif ($resultat['semestre'] === null) {
-            $resultat['avertissements'][] = 'Semestre non recalculé : UE manquantes ou non recalculables';
+            $resultat['avertissements'][] = sprintf(
+                'Semestre non recalculé : %d UE sans recalcul fiable',
+                $ueManquantes
+            );
         }
 
         return $resultat;
@@ -221,11 +270,61 @@ class RecalculPipeline
                 }
             }
         }
-        return $this->matcher->matchUe(
+        $r = $this->matcher->matchUe(
             (string) ($uePv['code'] ?? ''),
             (string) ($ueNames[$i] ?? ''),
             $mccUes
         );
+        if ($r['mcc'] !== null) {
+            return $r;
+        }
+
+        // Niveau 3 : similarité de libellé (noms PV tronqués à ~25 caractères :
+        // « Réactivité en chimie orga » vs « Réactivité en chimie organique »).
+        $nomPv = $this->matcher->normaliser((string) ($ueNames[$i] ?? ''));
+        $best = null;
+        $bestScore = 0.0;
+        foreach ($mccUes as $u) {
+            if ($u->examens === []) {
+                continue; // pas de contenu à appairer
+            }
+            $s = $this->similariteLibelles(
+                $nomPv,
+                $this->matcher->normaliser($u->libelle)
+            );
+            if ($s > $bestScore) {
+                $bestScore = $s;
+                $best = $u;
+            }
+        }
+        if ($best !== null && $bestScore >= 0.75) {
+            return [
+                'mcc' => $best,
+                'statut' => MccMatcher::STATUT_SUGGERE,
+                'diagnostics' => [
+                    sprintf(
+                        'Apparié par similarité de libellé (%.2f) — à valider par le jury',
+                        $bestScore
+                    )
+                ],
+            ];
+        }
+        return $r;
+    }
+
+    private function similariteLibelles(string $a, string $b): float
+    {
+        if ($a === '' || $b === '') {
+            return 0.0;
+        }
+        if ($a === $b) {
+            return 1.0;
+        }
+        if (str_starts_with($b, $a) || str_starts_with($a, $b)) {
+            return min(strlen($a), strlen($b)) / max(strlen($a), strlen($b));
+        }
+        similar_text($a, $b, $pct);
+        return $pct / 100.0;
     }
 
     // ---------- Appairage épreuves ----------
