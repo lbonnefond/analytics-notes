@@ -1,4 +1,4 @@
-/* Analyse interactive des relevés APO — phase 1 (v4, version finale) */
+/* Analyse interactive des relevés APO — phase 1 (v5, recalcul MCC) */
 (function () {
   'use strict';
 
@@ -9,6 +9,20 @@
   let currentUe = 0;
   let ueMode = 'all';
   let semMode = 'all';
+
+  /* ---------- mode de notes : PV original ou recalcul (MCC) ---------- */
+
+  // Structure réelle (commit 4) : DATA.recalculs = tableau parallèle à DATA.students.
+  // Chaque élément : { ues: [ { code?, moyenne, moyennePv, statut, juryDecision,
+  //   defaut, recalculable, avertissements, examens: [ { libelle, note_pv, statut_pv,
+  //   note_recalc, traitement, type, coef_mcc, appariement_statut } ] } ] }
+  const hasRecalcul = () => !!(DATA && Array.isArray(DATA.recalculs) && DATA.recalculs.length > 0);
+  let notesMode = 'pv'; // 'pv' | 'recalc'
+  try {
+    const saved = sessionStorage.getItem('apoNotesMode');
+    if (saved === 'recalc' || saved === 'pv') notesMode = saved;
+  } catch (e) { /* ignoré */ }
+
   const charts = [];
 
   /* ---------- seuils de coloration (ACQ %, σ) ---------- */
@@ -84,8 +98,11 @@
 
   function badge(code) {
     if (!code) return '<span class="badge b-NA">—</span>';
-    const known = ['ADM', 'ACQ', 'AJ', 'NACQ', 'DEF', 'DIS', 'ABJ', 'ABI'];
-    const cls = known.indexOf(code) !== -1 ? 'b-' + code : 'b-NA';
+    // Statuts jury / décisions issues du recalcul MCC (étape 5)
+    const JURY = ['DISPENSE', 'SUBSTITUTION', 'SUGGERE', 'JURY_VALIDE'];
+    const up = String(code).toUpperCase();
+    const known = ['ADM', 'ACQ', 'AJ', 'NACQ', 'DEF', 'DIS', 'ABJ', 'ABI'].concat(JURY);
+    const cls = known.indexOf(up) !== -1 ? 'b-' + up : 'b-NA';
     return '<span class="badge ' + cls + '">' + esc(code) + '</span>';
   }
 
@@ -97,6 +114,100 @@
       (it[2] ? '<div class="s">' + it[2] + '</div>' : '') + '</div>'
     ).join('');
   }
+
+  /* ---------- toggle PV original / notes recalculées ---------- */
+
+  // uid : identifiant unique par emplacement (plusieurs toggles coexistent
+  // en page : en-tête, tableau stats UE, modale fiche étudiant)
+  let notesToggleSeq = 0;
+  function notesToggleHtml() {
+    if (!hasRecalcul()) return '';
+    const uid = 'nt' + (++notesToggleSeq);
+    return '<div class="toggle notes-toggle" data-nt="' + uid + '" title="Bascule entre les notes du PV et les notes recalculées depuis le MCC">' +
+      '<button data-role="pv" class="' + (notesMode === 'pv' ? 'active' : '') + '">PV original</button>' +
+      '<button data-role="recalc" class="' + (notesMode === 'recalc' ? 'active' : '') + '">Notes recalculées</button>' +
+      '</div>';
+  }
+
+  // Binde TOUS les toggles présents (classe .notes-toggle), pas seulement un :
+  // chaque bouton est identifié par data-role, aucun ID HTML dupliqué.
+  function initNotesToggle(onChange) {
+    document.querySelectorAll('.notes-toggle').forEach((box) => {
+      if (box.__ntBound) { // met juste à jour l'état visuel
+        const bPv = box.querySelector('[data-role="pv"]');
+        const bRecalc = box.querySelector('[data-role="recalc"]');
+        bPv.classList.toggle('active', notesMode === 'pv');
+        bRecalc.classList.toggle('active', notesMode === 'recalc');
+        return;
+      }
+      box.__ntBound = true;
+      const bPv = box.querySelector('[data-role="pv"]');
+      const bRecalc = box.querySelector('[data-role="recalc"]');
+      bPv.addEventListener('click', () => {
+        if (notesMode === 'pv') return;
+        notesMode = 'pv';
+        try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
+        onChange();
+      });
+      bRecalc.addEventListener('click', () => {
+        if (notesMode === 'recalc') return;
+        notesMode = 'recalc';
+        try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
+        onChange();
+      });
+    });
+    // Synchronise l'état visuel de tous les toggles existants
+    document.querySelectorAll('.notes-toggle').forEach((box) => {
+      box.querySelector('[data-role="pv"]').classList.toggle('active', notesMode === 'pv');
+      box.querySelector('[data-role="recalc"]').classList.toggle('active', notesMode === 'recalc');
+    });
+  }
+
+  /* ---------- accès aux données recalculées ----------
+   * CONTRAT CONFIRMÉ (sortie réelle de api/analyse.php, branche feat/mcc-recalcul) :
+   * DATA.recalculs = tableau parallèle à DATA.students (même ordre, même longueur) :
+   * [
+   *   {
+   *     ues: [
+   *       {
+   *         recalculable: bool, defaut: bool,
+   *         juryDecision: string|null,
+   *         moyenne: number|null, moyennePv: number,
+   *         statut: string,                       // ex. 'DEF'
+   *         avertissements: string[],
+   *         examens: [
+   *           {
+   *             libelle: string,                  // 'CC1', 'TP'…
+   *             note_pv: number|null, statut_pv: string,   // 'ABI'|'ABJ'|'DIS'|'note'|null
+   *             note_recalc: number|null,
+   *             traitement: string,               // 'abi_sc_zero'|'abi_ac_def'|'note'…
+   *             type: string,                     // 'AC'|'SC'
+   *             coef_mcc: number,
+   *             appariement_statut: string        // 'auto'|'suggere'
+   *           }
+   *         ]
+   *       }
+   *     ]
+   *   }, ...
+   * ]
+   * Raccordement positionnel : recalculAt(i) ↔ students[i] ↔ ues[i].
+   * Si DATA.recalculs est absent ou vide, hasRecalcul() renvoie false et
+   * l'interface reste exactement identique à la version d'origine.
+   */
+  function recalculAt(index) {
+    const R = (DATA && Array.isArray(DATA.recalculs)) ? DATA.recalculs : null;
+    return (R && R[index]) || null;
+  }
+
+  // Libellés lisibles pour les traitements de l'ABI
+  const TRAIT_LABELS = {
+    abi_sc_zero: 'ABI sur SC → 0',
+    abi_ac_def: 'ABI sur AC → DEF',
+    note: 'Note conservée',
+    abj_sc_retiree: 'ABJ sur SC → retirée',
+    def: 'DEF'
+  };
+  const traitLabel = (t) => TRAIT_LABELS[t] || String(t || '').replace(/_/g, ' ');
 
   /* ---------- plugin : lignes verticales (moyenne / médiane / ±σ) ---------- */
 
@@ -212,6 +323,21 @@
   /* ---------- vue d'ensemble ---------- */
 
   function renderOverview() {
+    try {
+      renderOverviewInner();
+    } catch (err) {
+      const el = document.getElementById('main');
+      if (el) {
+        el.innerHTML = '<div class="warn" style="border-radius:10px;margin:0">⚠ <b>Erreur d\'affichage</b> : ' +
+          esc(err && err.message ? err.message : String(err)) +
+          '<br><span class="muted">' + esc(err && err.stack ? String(err.stack).split('\n').slice(0, 4).join(' | ') : '') +
+          '</span></div>';
+      }
+      throw err;
+    }
+  }
+
+  function renderOverviewInner() {
     destroyAllCharts();
     const m = DATA.meta;
     const R = DATA.redoublants;
@@ -239,6 +365,11 @@
       '← Retour à la vue globale (' + esc(MULTI.groupLabel) + ')</a>') : '';
     main.innerHTML =
       backLink +
+      '<section><div class="section-head"><h2 style="margin:0">Source des notes</h2>' + notesToggleHtml() + '</div>' +
+      (hasRecalcul()
+        ? '<p class="muted" id="notesModeHint"></p>'
+        : '<p class="muted">Recalcul MCC : aucune donnée de recalcul disponible pour cette analyse.</p>') +
+      '</section>' +
       overviewKpisHtml() +
       '<section><div class="section-head"><h2 style="margin:0">Distribution des notes du semestre</h2>' +
       '<div class="toggle">' +
@@ -250,7 +381,7 @@
       ueStatsTableHtml() +
       '<section><h2>Matières (UE) — cliquer sur une carte pour le détail</h2>' +
       '<div class="ue-grid">' + DATA.ues.map((ue, i) => ueCardHtml(ue, i)).join('') + '</div></section>' +
-            redoublantsHtml() +
+      redoublantsHtml() +
       semBorderlineHtml() +
       borderlineHtml() +
       absencesHtml() +
@@ -278,6 +409,10 @@
       semRed.addEventListener('click', () => { semMode = 'red'; semRed.classList.add('active'); semAll.classList.remove('active'); semAdmis.classList.remove('active'); drawSemester(); });
     }
 
+    // Bascule PV / recalcul : re-rend la vue d'ensemble avec les données choisies
+    initNotesToggle(() => { renderOverview(); });
+    updateNotesModeHint();
+
     bindTableSort(document.getElementById('ueStatsTable'));
     document.querySelectorAll('#ueStatsTable tbody tr').forEach((tr) => {
       tr.addEventListener('click', () => renderUeDetail(Number(tr.dataset.i)));
@@ -296,6 +431,14 @@
         anomToggle.textContent = hidden ? 'Masquer' : 'Afficher';
       });
     }
+  }
+
+  function updateNotesModeHint() {
+    const hint = document.getElementById('notesModeHint');
+    if (!hint) return;
+    hint.textContent = notesMode === 'recalc'
+      ? 'Les statistiques ci-dessous utilisent les notes recalculées (règles ABI/ABJ/DIS + décisions jury issues du MCC). Comparez avec le PV original via la bascule.'
+      : 'Les statistiques ci-dessous utilisent les notes du PV provisoire tels que publiés.';
   }
 
   function overviewKpisHtml() {
@@ -388,6 +531,7 @@
     }).join('');
     return '<section>' +
       '<div class="section-head"><h2 style="margin:0">Statistiques par UE</h2>' +
+      notesToggleHtml() +
       '<div class="actions">' +
       '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue">CSV — toutes notes</a>' +
       '<a class="btn small ghost" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue_cur">CSV — session courante</a>' +
@@ -493,7 +637,7 @@
       '<div class="section-head"><h2 style="margin:0">Défaillants au semestre avec absences (' + list.length + ') — liste jury</h2>' +
       '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:absences">CSV</a></div>' +
       (list.length
-        ? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>DIS</th><th>ABJ</th><th>ABI</th></tr></thead><tbody>' + rows + '</tbody></table></div'
+        ? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>DIS</th><th>ABJ</th><th>ABI</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
         : '<p class="muted">Aucun étudiant.</p>') +
       '<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p></section>';
   }
@@ -772,6 +916,16 @@
   }
 
   function openStudent(id, nom, prenom) {
+    try {
+      openStudentInner(id, nom, prenom);
+    } catch (err) {
+      alert('Erreur lors de l\'ouverture de la fiche : ' + (err && err.message ? err.message : String(err)) +
+        '\n\nDétail : ' + (err && err.stack ? String(err.stack).split('\n').slice(0, 3).join(' | ') : ''));
+      throw err;
+    }
+  }
+
+  function openStudentInner(id, nom, prenom) {
     const students = DATA.students || [];
     const s = students.find((x) => x.id === id) ||
       students.find((x) => x.nom === nom && x.prenom === prenom);
@@ -781,10 +935,28 @@
     const info = Object.keys(s.info || {}).map((k) =>
       '<span>' + esc(k) + ' : <b>' + esc(s.info[k] || '—') + '</b></span>').join('');
 
+    const bad = problemUeCodes(s.id);
+    // Tableau parallèle : recalculs[i] correspond à students[i].
+    // Garde-fous : si la désynchronisation est détectée (longueurs différentes
+    // ou entrée null pour cet étudiant), on bascule en mode PV sans crash.
+    const sIdx = DATA.students.indexOf(s);
+    let rc = recalculAt(sIdx);
+    let rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
+    if (notesMode === 'recalc' && rcUes.length !== DATA.ues.length) {
+      console.warn('recalculs désynchronisé pour l\'étudiant', s.id,
+        '— ues:', DATA.ues.length, 'rcUes:', rcUes.length,
+        '— recalculs.length:', (DATA.recalculs || []).length,
+        '— students.length:', DATA.students.length);
+      if (rcUes.length === 0) {
+        // Aucune donnée pour cet étudiant : on affiche les colonnes à tirets
+        rcUes = DATA.ues.map(() => null);
+      }
+    }
+
     const ueRows = DATA.ues.map((ue, i) => {
       const u = (s.ues || [])[i];
       if (!u) return '';
-      const bad = problemUeCodes(s.id).has(ue.code);
+      const isBad = bad.has(ue.code);
       const prev = u.sessionPrecedente ? ' <span class="badge b-PREV">session préc.</span>' : '';
       const note = u.note !== null && u.note !== undefined ? fmt(u.note, 3) : badge(u.noteRaw);
       const name = (ue.name && ue.name.trim() !== '' && ue.name !== ue.code) ? ue.name : ue.code;
@@ -793,15 +965,98 @@
         const v = examValue(ex);
         return '<span title="' + esc(ex.code) + '">' + esc(ex.name || ex.code || 'Épreuve') + ' : ' + v + '</span>';
       }).join('<br>');
-      return '<tr' + (bad ? ' class="ue-problem"' : '') + '>' +
+
+      // Colonne parallèle : UE recalculée (mode recalc uniquement).
+      // r = élément de rcUes[i] : { moyenne, moyennePv, statut, juryDecision, defaut, examens:[...] }
+      let rcNoteCell = '<td class="muted">—</td>';
+      let rcStatutCell = '<td class="muted">—</td>';
+      const r = (notesMode === 'recalc') ? rcUes[i] : null;
+      if (r) {
+        // Référence « PV » = u.note (note d'UE issue du PV, affichée dans la colonne
+        // Note (PV)) — PAS r.moyennePv du backend, qui est recalculé avec les coef
+        // MCC et peut différer de la note officielle du PV (bug constaté).
+        const moyNum = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
+        const moyPvNum = (u.note !== null && u.note !== undefined) ? Number(u.note) : null;
+        const bothKnown = moyPvNum !== null && moyNum !== null && !isNaN(moyPvNum) && !isNaN(moyNum);
+        const moyChanged = bothKnown ? Math.abs(moyPvNum - moyNum) > 0.0005 : false;
+        const moy = (r.moyenne !== null && r.moyenne !== undefined) ? fmt(r.moyenne, 3) : (r.statut ? badge(r.statut) : '—');
+        const moyPv = (u.note !== null && u.note !== undefined) ? fmt(u.note, 3)
+          : (u.noteRaw ? String(u.noteRaw) : '—');
+        // Vert = identique à la note PV · Rouge = différente · neutre = non comparable
+        const moyCls = bothKnown ? (moyChanged ? 'recalc-diff' : 'recalc-same') : '';
+        rcNoteCell = '<td class="' + moyCls + '" title="Note UE dans le PV : ' + esc(moyPv) + '">' + moy + '</td>';
+        let stat = r.statut ? badge(r.statut) : '—';
+        if (r.juryDecision) stat += ' ' + badge(r.juryDecision);
+        if (r.defaut) stat += ' <span class="muted" title="UE en défaut par règle">défaut</span>';
+        // Détail des examens recalculés (infobulle : traitement appliqué par épreuve)
+        const exDetail = (r.examens || []).filter(Boolean).map((ex) => {
+          const coefTxt = (ex.coef_mcc !== null && ex.coef_mcc !== undefined)
+            ? ' (' + esc(ex.type || '?') + '/' + fmt(ex.coef_mcc, 2).replace(/,00$/, '') + ')'
+            : '';
+          const val = (ex.note_recalc !== null && ex.note_recalc !== undefined)
+            ? fmt(ex.note_recalc, 3)
+            : badge(ex.statut_pv);
+          // Valeur modifiée par une règle ABI/ABJ : soulignée rouge dans le détail
+          const pvSame = (ex.note_pv !== null && ex.note_pv !== undefined) &&
+            (ex.note_recalc !== null && ex.note_recalc !== undefined) &&
+            Math.abs(Number(ex.note_pv) - Number(ex.note_recalc)) <= 0.0005;
+          const changed = !pvSame && ex.traitement && ex.traitement !== 'note';
+          return '<span' + (changed ? ' class="exam-changed"' : '') +
+            ' title="' + esc(traitLabel(ex.traitement)) + (ex.appariement_statut === 'suggere' ? ' — appariement suggéré, à valider' : '') + '">' +
+            esc(ex.libelle || '?') + coefTxt + ' : ' + val +
+          '</span>';
+        }).join('<br>');
+        rcStatutCell = '<td class="exams-cell">' + stat +
+          (exDetail ? '<br>' + exDetail : '') + '</td>';
+      }
+
+      return '<tr' + (isBad ? ' class="ue-problem"' : '') + '>' +
         '<td>' + esc(name) + prev + codeLine + '</td>' +
         '<td>' + note + '</td>' +
         '<td>' + badge(u.resultat) + '</td>' +
+        rcNoteCell +
+        rcStatutCell +
         '<td>' + (u.credits !== null && u.credits !== undefined ? fmt(u.credits) : '—') + '</td>' +
         '<td>' + (u.anSession ? esc(u.anSession) : '—') + '</td>' +
         '<td class="exams-cell">' + (exams || '<span class="muted">—</span>') + '</td>' +
         '</tr>';
     }).join('');
+
+    // Bandeau recalcul : décompte UE modifiées, appariements suggérés, décisions jury
+    let rcBanner = '';
+    if (rc && notesMode === 'recalc') {
+      let nbModif = 0, nbSugg = 0;
+      const jury = [];
+      const warns = [];
+      for (let k = 0; k < rcUes.length; k++) {
+        const r = rcUes[k];
+        if (!r) continue; // UE absente du recalcul (non recalculable) — ignorée
+        // Référence PV = note d'UE du PV (u.note), pas r.moyennePv (cf. commentaire openStudentInner)
+        const uK = (s.ues || [])[k] || {};
+        const moyPvN = (uK.note !== null && uK.note !== undefined) ? Number(uK.note) : null;
+        const moyRN = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
+        const moyChg = (moyPvN !== null && moyRN !== null && !isNaN(moyPvN) && !isNaN(moyRN))
+          ? Math.abs(moyPvN - moyRN) > 0.0005 : false;
+        const statChg = r.statut && sem.resultat && String(r.statut).toUpperCase() !== String(sem.resultat).toUpperCase();
+        if (moyChg || statChg || r.defaut) nbModif++;
+        if (r.juryDecision) jury.push('<span class="badge b-JURY_VALIDE">' + esc(r.juryDecision) + '</span>');
+        for (const ex of (r.examens || [])) {
+          if (ex && ex.appariement_statut === 'suggere') nbSugg++;
+        }
+        for (const w of (r.avertissements || [])) warns.push(esc(w));
+      }
+      rcBanner = '<div class="warn" style="border-radius:10px;margin:8px 0">' +
+        '<b>Recalcul MCC</b> — ' + nbModif + ' UE affectée(s) par les règles ABI/ABJ/DIS · ' +
+        nbSugg + ' épreuve(s) appairée(s) automatiquement (suggestion à valider par le jury)' +
+        (jury.length ? '<br>Décisions jury : ' + jury.join(' ') : '') +
+        (warns.length ? '<br><span class="muted">Avertissements : ' + warns.join(' · ') + '</span>' : '') +
+        '</div>';
+    }
+
+    const showRc = !!(rc) && notesMode === 'recalc';
+    const rcHeader = showRc
+      ? '<th title="Moyenne recalculée (infobulle : moyenne PV)">Moy. recalc.</th><th>Statut / épreuves recalc.</th>'
+      : '<th style="display:none"></th><th style="display:none"></th>';
 
     document.getElementById('modalContent').innerHTML =
       '<h2>' + esc(s.prenom) + ' ' + esc(s.nom) + ' ' + badge(sem.resultat) +
@@ -813,10 +1068,16 @@
       (sem.ptjury !== null && sem.ptjury !== undefined ? '<span>PtJury/20 : <b>' + fmt(sem.ptjury) + '</b></span>' : '') +
       (sem.credits !== null && sem.credits !== undefined ? '<span>Crédits : <b>' + fmt(sem.credits) + '</b></span>' : '') +
       '</div>' +
-      '<table class="student-table"><thead><tr><th>Matière</th><th>Note</th><th>Résultat</th><th>Crédits</th><th>An/Session</th><th>Épreuves</th></tr></thead><tbody>' + ueRows + '</tbody></table>' +
+      rcBanner +
+      '<div class="toggle" id="studentNotesToggle">' + notesToggleHtml() + '</div>' +
+      '<table class="student-table"><thead><tr><th>Matière</th><th>Note (PV)</th><th>Résultat</th>' +
+      rcHeader + '<th>Crédits</th><th>An/Session</th><th>Épreuves</th></tr></thead><tbody>' + ueRows + '</tbody></table>' +
       '<p class="muted">Les éléments marqués « session préc. » ont été obtenus à une session antérieure ' +
       '(colonne An/Session remplie ou note/résultat souligné) — cf. la légende du fichier.</p>';
     document.getElementById('modal').classList.remove('hidden');
+
+    // Bascule PV/recalcul dans la modale : re-rend la fiche
+    initNotesToggle(() => openStudent(id, nom, prenom));
   }
 
   /* ---------- recherche étudiant (top bar) ---------- */
@@ -933,6 +1194,7 @@
         initSearch();
       })
       .catch((e) => {
+        console.error('Erreur analyse :', e);
         document.getElementById('main').innerHTML =
           '<div class="warn" style="border-radius:10px;margin:0">⚠ ' + esc(e.message) +
           '<br><br><a class="btn" href="index.php">← Nouvelle analyse</a></div>';

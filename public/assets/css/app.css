@@ -183,3 +183,12 @@ tbody tr.clickable:hover { background: #f5f8ff; }
 
 #parcoursTable { width: auto; min-width: 100%; }
 #parcoursTable th, #parcoursTable td { white-space: nowrap; }
+
+/* ---------- Fiche étudiant : colonnes recalculées MCC (commit 5a) ---------- */
+td.recalc-same { color: #16a34a; font-weight: 600; }
+td.recalc-diff { color: #dc2626; font-weight: 700; background: #fef2f2; }
+.exam-changed { color: #dc2626; }
+.badge.b-DISPENSE { background: #0e7490; color: #fff; }
+.badge.b-SUBSTITUTION { background: #7c3aed; color: #fff; }
+.badge.b-SUGGERE { background: #d97706; color: #fff; }
+.badge.b-JURY_VALIDE { background: #16a34a; color: #fff; }
