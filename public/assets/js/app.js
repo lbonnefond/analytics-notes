@@ -199,6 +199,114 @@
     return (R && R[index]) || null;
   }
 
+  /* ---------- agrégats KPIs depuis DATA.recalculs (stats mode recalcul) ----------
+   * Règle (cf. bug moyennePv) : les stats PV restent intactes ; en mode
+   * « Notes recalculées », les KPIs semestriels sont recalculés ici depuis
+   * recalculs[i].semestre { statut, moyenne, defaut } — JAMAIS depuis
+   * moyennePv. Les UE en DEF (recalcul ou PV) comptent DEF. */
+
+  function calcStats(arr) {
+    const n = arr.length;
+    if (!n) return { n: 0, mean: null, median: null, std: null, min: null, max: null };
+    const sorted = arr.slice().sort((a, b) => a - b);
+    const mean = arr.reduce((a, b) => a + b, 0) / n;
+    const median = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    const variance = n > 1 ? arr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (n - 1) : 0;
+    return { n: n, mean: mean, median: median, std: Math.sqrt(variance), min: sorted[0], max: sorted[n - 1] };
+  }
+
+  // Histogramme /20, cases [n ; n+1[ — 20 cases comme les KPIs PV
+  function hist20(arr) {
+    const counts = new Array(20).fill(0);
+    for (const v of arr) {
+      const c = Math.min(19, Math.max(0, Math.floor(Number(v))));
+      counts[c]++;
+    }
+    const labels = [...Array(20).keys()].map(String);
+    return { labels: labels, counts: counts };
+  }
+
+  // Agrégats semestriels recalculés (mémoïsés : recalculs est figé après fetch)
+  let _recalcAgg = null;
+  function recalcAggregates() {
+    if (!hasRecalcul()) return null;
+    if (_recalcAgg) return _recalcAgg;
+    const students = DATA.students || [];
+    const all = [];      // toutes les moyennes recalculées (UE validées)
+    const adm = [];      // moyennes >= 10
+    const rep = { ADM: 0, AJ: 0, DEF: 0 };
+    const ueStats = (DATA.ues || []).map(() => ({ vals: [], def: 0 }));
+    for (let i = 0; i < students.length; i++) {
+      const st = students[i];
+      const rc = recalculAt(i);
+      const rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
+      const sem = (rc && rc.semestre) || null;
+      // Statut semestre : DEF si au moins une UE recalculée ou PV en DEF
+      let semDef = !!(sem && sem.statut === 'DEF');
+      if (!semDef) {
+        const uesPv = st.ues || [];
+        for (let k = 0; k < uesPv.length; k++) {
+          const up = uesPv[k];
+          const r = rcUes[k] || null;
+          const stat = (r && r.statut) || (up && up.resultat) || null;
+          if (stat === 'DEF') { semDef = true; break; }
+        }
+      }
+      if (semDef) {
+        rep.DEF++;
+      } else if (sem && sem.moyenne !== null && sem.moyenne !== undefined) {
+        all.push(Number(sem.moyenne));
+        if (Number(sem.moyenne) >= 10) { rep.ADM++; adm.push(Number(sem.moyenne)); }
+        else rep.AJ++;
+      } else {
+        // Ni DEF ni moyenne : statut PV conservé (UE non recalculable)
+        const semPv = st.sem || {};
+        if (semPv.resultat === 'DEF') rep.DEF++;
+        else if (semPv.resultat === 'ADM') rep.ADM++;
+        else rep.AJ++;
+        if (semPv.note !== null && semPv.note !== undefined) {
+          all.push(Number(semPv.note));
+          if (Number(semPv.note) >= 10) adm.push(Number(semPv.note));
+        }
+      }
+      // Stats par UE
+      for (let k = 0; k < ueStats.length; k++) {
+        const r = rcUes[k] || null;
+        const up = (st.ues || [])[k] || {};
+        if (r && r.statut === 'DEF') { ueStats[k].def++; continue; }
+        if (r && r.moyenne !== null && r.moyenne !== undefined) {
+          ueStats[k].vals.push(Number(r.moyenne));
+        } else if (up.note !== null && up.note !== undefined) {
+          // UE non recalculée : note PV conservée
+          ueStats[k].vals.push(Number(up.note));
+        }
+      }
+    }
+    const sAll = calcStats(all);
+    const sAdm = calcStats(adm);
+    _recalcAgg = {
+      effectif: students.length,
+      repartition: rep,
+      semNote: {
+        n: sAll.n, mean: sAll.mean, median: sAll.median, std: sAll.std,
+        hist: hist20(all)
+      },
+      semNoteAdmis: { n: sAdm.n, mean: sAdm.mean, median: sAdm.median, std: sAdm.std },
+      ues: ueStats.map((u) => {
+        const st = calcStats(u.vals);
+        return {
+          vals: u.vals, def: u.def,
+          stats: {
+            effectif: u.vals.length + u.def, acquis: u.vals.filter((v) => v >= 10).length,
+            def: u.def, mean: st.mean, median: st.median, std: st.std,
+            max: st.max, min: st.min
+          }
+        };
+      })
+    };
+    return _recalcAgg;
+  }
+
   // Libellés lisibles pour les traitements de l'ABI
   const TRAIT_LABELS = {
     abi_sc_zero: 'ABI sur SC → 0',
@@ -392,8 +500,14 @@
 
     drawSemester();
 
+    const aggMini = (notesMode === 'recalc') ? recalcAggregates() : null;
     main.querySelectorAll('canvas[data-mini]').forEach((cv) => {
-      hist(cv, DATA.ues[Number(cv.dataset.mini)].hist, { mini: true });
+      const idxMini = Number(cv.dataset.mini);
+      let dMini = DATA.ues[idxMini].hist;
+      if (aggMini && aggMini.ues[idxMini]) {
+        dMini = hist20(aggMini.ues[idxMini].vals);
+      }
+      hist(cv, dMini, { mini: true });
     });
 
     main.querySelectorAll('.ue-card').forEach((card) => {
@@ -442,7 +556,10 @@
   }
 
   function overviewKpisHtml() {
-    const k = DATA.kpis;
+    // Mode recalcul : KPIs semestriels depuis recalculs[].semestre (jamais depuis
+    // moyennePv). La repartition redoublants reste celle du PV (non recalculée).
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const k = agg || DATA.kpis;
     const R = DATA.redoublants || null;
     const rep = k.repartition || {};
     const pct = (n) => k.effectif ? (n / k.effectif * 100).toFixed(1).replace('.', ',') + ' %' : '—';
@@ -467,25 +584,32 @@
   }
 
   function drawSemester() {
-    const k = DATA.kpis;
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
     const R = DATA.redoublants;
     let d, s;
-    if (semMode === 'red' && R && R.matched > 0) {
+    if (!agg && semMode === 'red' && R && R.matched > 0) {
+      // Sous-groupe redoublants : uniquement disponible en mode PV
       d = R.kpis.histSem;
       s = R.kpis.semNote;
+    } else if (agg) {
+      d = agg.semNote.hist;
+      s = agg.semNote;
     } else if (semMode === 'admis') {
-      d = k.histSemAdmis;
-      s = k.semNoteAdmis;
+      d = DATA.kpis.histSemAdmis;
+      s = DATA.kpis.semNoteAdmis;
     } else {
-      d = k.histSem;
-      s = k.semNote;
+      d = DATA.kpis.histSem;
+      s = DATA.kpis.semNote;
     }
     hist(document.getElementById('semCanvas'), d, { lines: vlinesFor(s) });
   }
 
   function ueCardHtml(ue, i) {
-    const s = ue.stats;
-    const p = acqPct(ue);
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
+    const p = (agg && agg.ues[i])
+      ? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
+      : acqPct(ue);
     const acqSpan = p === null
       ? '<span class="acq-cell">ACQ <b>—</b></span>'
       : '<span class="acq-cell ' + acqCls(p) + '">ACQ <b>' + p + ' %</b></span>';
@@ -514,18 +638,26 @@
   }
 
   function ueStatsTableHtml() {
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
     const rows = DATA.ues.map((ue, i) => {
-      const s = ue.stats;
+      // Mode recalcul : stats UE issues de recalculs (moyennes recalculées,
+      // UE non recalculée = note PV conservée). Sess. préc. / session courante
+      // ne sont pas recalculées : colonnes PV conservées.
+      const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
       const c = ue.statsSessionCourante;
+      const sessPrec = (agg && agg.ues[i]) ? (agg.ues[i].def && ue.nbSessionPrecedente ? ue.nbSessionPrecedente : ue.nbSessionPrecedente) : ue.nbSessionPrecedente;
+      const acqP = (agg && agg.ues[i])
+        ? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
+        : acqPct(ue);
       return '<tr data-i="' + i + '">' +
         '<td class="mono">' + esc(ue.code) + '</td>' +
         '<td>' + esc(ue.name || '—') + '</td>' +
         '<td>' + s.effectif + '</td><td>' + s.acquis + '</td>' +
-        acqTd(acqPct(ue)) +
+        acqTd(acqP) +
         '<td>' + fmt(s.mean) + '</td><td>' + fmt(s.median) + '</td>' +
         sigmaTd(s.std) +
         '<td>' + fmt(s.max, 3) + '</td><td>' + fmt(s.min, 3) + '</td>' +
-        '<td>' + ue.nbSessionPrecedente + '</td>' +
+        '<td>' + sessPrec + '</td>' +
         '<td class="cur">' + c.effectif + '</td><td class="cur">' + fmt(c.mean) + '</td>' +
         '</tr>';
     }).join('');
@@ -545,7 +677,7 @@
       '<th data-numeric="1" title="Variante : session courante uniquement">Eff. (cur.)</th>' +
       '<th data-numeric="1" title="Variante : session courante uniquement">Moy. (cur.)</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
-      '<p class="muted" id="thHint">ACQ &lt; ' + THRESH.acqLow + ' % en rouge, &gt; ' + THRESH.acqHigh + ' % en bleu · σ &gt; ' + THRESH.sigma + ' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.</p></section>';
+      '<p class="muted" id="thHint">' + (notesMode === 'recalc' ? '<b>Notes recalculées</b> (moyennes UE issues du MCC ; UE non recalculée = note PV conservée ; « Sess. préc. » et session courante non recalculées). ' : '') + 'ACQ &lt; ' + THRESH.acqLow + ' % en rouge, &gt; ' + THRESH.acqHigh + ' % en bleu · σ &gt; ' + THRESH.sigma + ' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.</p></section>';
   }
 
   function bindTableSort(table) {
@@ -1190,6 +1322,7 @@
         if (!j.ok) throw new Error(j.error || 'Erreur inattendue du serveur.');
         DATA = j.data;
         MULTI = j.multi || null;
+        _recalcAgg = null; // nouvelles données : invalider les agrégats recalculés mémoïsés
         renderOverview();
         initSearch();
       })
