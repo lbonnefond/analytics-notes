@@ -67,7 +67,12 @@ $student = [
 ];
 
 $pipeline = new RecalculPipeline();
-$r = $pipeline->recalculerEtudiant($student, [$doc]);
+$r = $pipeline->recalculerEtudiant($student, [$doc], [], [
+    0 => 'Bioch. bio. mol. fond.',
+    1 => 'Diversité fct angiosp.',
+    2 => 'Intro physiologie animale',
+    3 => 'Immunologie fondamentale',
+]);
 
 $failures = [];
 $check = function (string $label, bool $ok) use (&$failures) {

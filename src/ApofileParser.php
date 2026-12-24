@@ -99,6 +99,19 @@ final class ApofileParser
 
         $students = $this->readStudents($matrix);
 
+        // Recalcul MCC (si des fichiers MCC ont été fournis — à brancher sur
+        // l'upload multi-MCC du commit 4 ; $mccDocs sera alors non vide).
+        $recalculs = null;
+        if (!empty($mccDocs)) {
+            $pipeline = new RecalculPipeline();
+            $recalculs = $pipeline->recalculerTous(
+                $students,
+                $mccDocs,
+                $this->meta['decisionsJury'] ?? [],
+                $this->ueNames()
+            );
+        }
+
         $this->meta['effectif'] = count($students);
         $this->meta['nbUe'] = count($this->ues);
         $this->meta['parcours'] = $this->sem['parent'] !== '' ? self::splitUeLabel($this->sem['parent']) : null;
@@ -141,6 +154,20 @@ final class ApofileParser
             'semBorderline' => $this->computeSemBorderline($students),
             'anomalies' => $this->detectAnomalies($students),
         ];
+    }
+
+    /**
+     * Noms des UE dans l'ordre des blocs (aligné sur $analyse['students'][x]['ues']
+     * et $analyse['ues']) : sert au recalcul MCC (similarité de libellé).
+     *
+     * @return array<int, string>
+     */
+    public function ueNames(): array
+    {
+        return array_values(array_map(
+            static fn(array $ue): string => $ue['name'] ?? '',
+            $this->ues
+        ));
     }
 
     /* ============================== EN-TÊTE ============================== */

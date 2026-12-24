@@ -39,11 +39,11 @@ class RecalculPipeline
      * @return array<int, array<string, mixed>> même longueur/ordre que $students
      *                                               (chaque entrée : null ou résultat)
      */
-    public function recalculerTous(array $students, array $mccDocs, array $decisionsJury = []): array
+    public function recalculerTous(array $students, array $mccDocs, array $decisionsJury = [], array $ueNames = []): array
     {
         $sorties = [];
         foreach ($students as $s) {
-            $sorties[] = $this->recalculerEtudiant($s, $mccDocs, $decisionsJury);
+            $sorties[] = $this->recalculerEtudiant($s, $mccDocs, $decisionsJury, $ueNames);
         }
         return $sorties;
     }
@@ -51,7 +51,7 @@ class RecalculPipeline
     /**
      * @param array<string, mixed> $student un élément de $analyse['students']
      */
-    public function recalculerEtudiant(array $student, array $mccDocs, array $decisionsJury = []): ?array
+    public function recalculerEtudiant(array $student, array $mccDocs, array $decisionsJury = [], array $ueNames = []): ?array
     {
         $resultat = [
             'ues' => [],            // parallèle à $student['ues'] (null = pas de recalcul)
@@ -72,7 +72,7 @@ class RecalculPipeline
         // Pré-appariement UE (une fois par étudiant : les libellés sont fixes)
         $appairages = []; // index UE → ['mcc' => ?MccUe, 'statut' => string, 'diag' => string[]]
         foreach ($student['ues'] as $i => $uePv) {
-            $appairages[$i] = $this->appairerUe($uePv, $mccUes);
+            $appairages[$i] = $this->appairerUe($uePv, $i, $ueNames, $mccUes);
         }
 
         $somC = 0.0;
@@ -135,7 +135,7 @@ class RecalculPipeline
             $r = $this->recalc->recUe(
                 [
                     'code' => $codeUe,
-                    'libelle' => $this->libelleUe($uePv),
+                    'libelle' => (string) ($ueNames[$i] ?? ''),
                     'ects' => $mccUe->ects,
                     'examens' => $examensPv,
                 ],
@@ -201,7 +201,7 @@ class RecalculPipeline
      * @param MccUe[]              $mccUes
      * @return array{mcc: ?MccUe, statut: string, diagnostics: string[]}
      */
-    private function appairerUe(array $uePv, array $mccUes): array
+    private function appairerUe(array $uePv, int $i, array $ueNames, array $mccUes): array
     {
         $prefixes = [];
         foreach ($uePv['exams'] ?? [] as $ex) {
@@ -223,7 +223,7 @@ class RecalculPipeline
         }
         return $this->matcher->matchUe(
             (string) ($uePv['code'] ?? ''),
-            $this->libelleUe($uePv),
+            (string) ($ueNames[$i] ?? ''),
             $mccUes
         );
     }
@@ -296,24 +296,6 @@ class RecalculPipeline
 
     // ---------- Helpers ----------
 
-    /** Libellé de l'UE PV : nom seul (le code PV est préfixé VI1DCU… ≠ MCC). */
-    private function libelleUe(array $uePv): string
-    {
-        // ApofileParser ne garde que code+name ; le nom suffit pour la cascade.
-        return (string) ($this->ueNameFromCode($uePv['code'] ?? '') !== ''
-            ? $this->ueNameFromCode($uePv['code'] ?? '')
-            : '');
-    }
-
-    /**
-     * ApofileParser ne conserve pas le nom de l'UE dans $student['ues'] ;
-     * on le retrouve via $analyse['ues'][i]['name'] si l'appelant le fournit.
-     * Repli : nom vide → la cascade code/préfixe suffit dans la pratique.
-     */
-    private function ueNameFromCode(string $code): string
-    {
-        return $code; // voir note : l'idéal est de passer les noms en paramètre
-    }
 
     private function statutCellule(mixed $raw): string
     {
