@@ -103,6 +103,8 @@ final class ApofileParser
         $recalculs = null;
         if ($mccDocs !== [] || $referentiel !== []) {
             $pipeline = new RecalculPipeline();
+
+
             $recalculs = $pipeline->recalculerTous(
                 $students,
                 $mccDocs,

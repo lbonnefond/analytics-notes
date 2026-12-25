@@ -424,7 +424,7 @@ const backLink = MULTI ? ('<a class="back" href="global.php?token=' + encodeURIC
 '</div>' +
 '</section>' +
 overviewKpisHtml() +
-appariementsValidationHtml() +
+(GROUP !== null ? appariementsValidationHtml() : '') +
 '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Distribution des notes du semestre</h2>' +
 '<div class="toggle">' +
 '<button id="semAll" class="active">Tous les étudiants</button>' +

@@ -103,7 +103,7 @@ try {
 
     // NOUVEAU : lecture du référentiel d'appariement (JSON)
     $referentiel = loadReferentiel($storage, $token, $referentielWarnings);
-
+    
     $groups = [];
     $keys = [];
     $warnings = [];
@@ -300,43 +300,70 @@ function loadRedoublants(string $storage): array
 
 function loadReferentiel(string $storage, string $token, array &$warnings): array
 {
-    $f = $_FILES['appariementsFile'] ?? null;
-    if ($f === null || ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+    // CORRECTION : le champ s'appelle 'appariementsFiles' (avec s) et est un tableau
+    $f = $_FILES['appariementsFiles'] ?? null;
+    if ($f === null || !is_array($f) || empty($f['name'])) {
         return []; // pas de référentiel : comportement historique
     }
 
-    $name = basename((string) $f['name']);
-    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-    if ($ext !== 'json') {
-        throw new \RuntimeException('Fichier appariements : seul .json est accepté.');
-    }
+    $referentiel = [];
+    $names = $f['name'];
+    
+    foreach ($names as $i => $name) {
+        if (($f['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : erreur de téléversement — ignoré.';
+            continue;
+        }
+        
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if ($ext !== 'json') {
+            $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : seul .json est accepté — ignoré.';
+            continue;
+        }
 
-    $tmp = $storage . '/' . $token . '_appariements.upload';
-    if (!move_uploaded_file($f['tmp_name'], $tmp)) {
-        throw new \RuntimeException('Fichier appariements : déplacement du fichier temporaire impossible.');
-    }
+        $tmp = $storage . '/' . $token . '_appariements_' . $i . '.upload';
+        if (!move_uploaded_file($f['tmp_name'][$i], $tmp)) {
+            $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : déplacement impossible — ignoré.';
+            continue;
+        }
 
-    try {
-        $content = file_get_contents($tmp);
-        if ($content === false) {
-            throw new \RuntimeException('Lecture du fichier impossible.');
+        try {
+            $content = file_get_contents($tmp);
+            if ($content === false) {
+                $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : lecture impossible — ignoré.';
+                continue;
+            }
+            
+            $data = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($data) || !isset($data['ues']) || !is_array($data['ues'])) {
+                $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : format JSON invalide (clé « ues » manquante) — ignoré.';
+                continue;
+            }
+            
+            $version = $data['version'] ?? 1;
+            if ((int) $version < 1 || (int) $version > 2) {
+                $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
+            }
+            
+            // Fusionner ce référentiel avec les précédents (ils doivent concerner le même parcours/semestre)
+            if (empty($referentiel)) {
+                $referentiel = $data;
+            } else {
+                // Si plusieurs référentiels, on les fusionne (cas multi-parcours dans le même upload)
+                // Pour l'instant, on garde le premier (on gérera le multi-référentiel plus tard)
+                $warnings[] = 'Plusieurs fichiers d\'appariement détectés — seul le premier est utilisé.';
+            }
+            
+        } catch (\JsonException $e) {
+            $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : JSON invalide (' . $e->getMessage() . ') — ignoré.';
+        } catch (\Throwable $e) {
+            $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : ' . $e->getMessage() . ' — ignoré.';
+        } finally {
+            @unlink($tmp);
         }
-        $data = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
-        if (!is_array($data) || !isset($data['ues']) || !is_array($data['ues'])) {
-            throw new \RuntimeException('Format JSON invalide : clé « ues » manquante ou non-tableau.');
-        }
-        $version = $data['version'] ?? 1;
-        if ((int) $version < 1 || (int) $version > 2) {
-            $warnings[] = 'Référentiel en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
-        }
-        return $data;
-    } catch (\JsonException $e) {
-        throw new \RuntimeException('Fichier appariements : JSON invalide (' . $e->getMessage() . ').');
-    } catch (\Throwable $e) {
-        throw new \RuntimeException('Fichier appariements : ' . $e->getMessage());
-    } finally {
-        @unlink($tmp);
     }
+    
+    return $referentiel;
 }
 
 function cleanStorage(string $dir, int $maxAgeSec): void
