@@ -1,149 +1,149 @@
 /* Analyse interactive des relevés APO — phase 1 (v5, recalcul MCC) */
 (function () {
-'use strict';
+  'use strict';
 
-const TOKEN = window.APO_TOKEN;
-const GROUP = (window.APO_GROUP === undefined || window.APO_GROUP === null) ? null : Number(window.APO_GROUP);
-let DATA = null;
-let MULTI = null;
-let currentUe = 0;
-let ueMode = 'all';
-let semMode = 'all';
-let showOnlySuggestions = false;
+  const TOKEN = window.APO_TOKEN;
+  const GROUP = (window.APO_GROUP === undefined || window.APO_GROUP === null) ? null : Number(window.APO_GROUP);
+  let DATA = null;
+  let MULTI = null;
+  let currentUe = 0;
+  let ueMode = 'all';
+  let semMode = 'all';
+  let showOnlySuggestions = false;
 
-/* ---------- mode de notes : PV original ou recalcul (MCC) ---------- */
+  /* ---------- mode de notes : PV original ou recalcul (MCC) ---------- */
 
-const hasRecalcul = () => !!(DATA && Array.isArray(DATA.recalculs) && DATA.recalculs.length > 0);
-let notesMode = 'pv';
-try {
-const saved = sessionStorage.getItem('apoNotesMode');
-if (saved === 'recalc' || saved === 'pv') notesMode = saved;
+  const hasRecalcul = () => !!(DATA && Array.isArray(DATA.recalculs) && DATA.recalculs.length > 0);
+  let notesMode = 'pv';
+  try {
+    const saved = sessionStorage.getItem('apoNotesMode');
+    if (saved === 'recalc' || saved === 'pv') notesMode = saved;
   } catch (e) { /* ignoré */ }
 
-const charts = [];
+  const charts = [];
 
-/* ---------- seuils de coloration (ACQ %, σ) ---------- */
+  /* ---------- seuils de coloration (ACQ %, σ) ---------- */
 
-let THRESH = { acqLow: 40, acqHigh: 80, sigma: 3 };
-try {
-const saved = JSON.parse(sessionStorage.getItem('apoThresh') || 'null');
-if (saved && [saved.acqLow, saved.acqHigh, saved.sigma].every((x) => typeof x === 'number')) {
-THRESH = saved;
+  let THRESH = { acqLow: 40, acqHigh: 80, sigma: 3 };
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('apoThresh') || 'null');
+    if (saved && [saved.acqLow, saved.acqHigh, saved.sigma].every((x) => typeof x === 'number')) {
+      THRESH = saved;
     }
   } catch (e) { /* ignoré */ }
 
-const acqCls = (p) => (p === null ? '' : p < THRESH.acqLow ? 'bad' : p > THRESH.acqHigh ? 'good' : '');
-const sigmaCls = (v) => (v !== null && v !== undefined && !isNaN(v) && v > THRESH.sigma) ? 'bad' : '';
+  const acqCls = (p) => (p === null ? '' : p < THRESH.acqLow ? 'bad' : p > THRESH.acqHigh ? 'good' : '');
+  const sigmaCls = (v) => (v !== null && v !== undefined && !isNaN(v) && v > THRESH.sigma) ? 'bad' : '';
 
-function recolor() {
-const num = (el) => {
-const m = String(el.textContent || '').match(/-?\d+(?:[.,]\d+)?/);
-return m ? parseFloat(m[0].replace(',', '.')) : NaN;
+  function recolor() {
+    const num = (el) => {
+      const m = String(el.textContent || '').match(/-?\d+(?:[.,]\d+)?/);
+      return m ? parseFloat(m[0].replace(',', '.')) : NaN;
     };
     document.querySelectorAll('.acq-cell').forEach((el) => {
-const p = num(el);
+      const p = num(el);
       el.classList.remove('bad', 'good');
-const cls = acqCls(p);
-if (!isNaN(p) && cls) el.classList.add(cls);
+      const cls = acqCls(p);
+      if (!isNaN(p) && cls) el.classList.add(cls);
     });
     document.querySelectorAll('.sigma-cell').forEach((el) => {
-const v = num(el);
+      const v = num(el);
       el.classList.remove('bad', 'good');
-const cls = sigmaCls(v);
-if (!isNaN(v) && cls) el.classList.add(cls);
+      const cls = sigmaCls(v);
+      if (!isNaN(v) && cls) el.classList.add(cls);
     });
-const hint = document.getElementById('thHint');
-if (hint) {
+    const hint = document.getElementById('thHint');
+    if (hint) {
       hint.innerHTML = 'ACQ &lt; ' + THRESH.acqLow + ' % en rouge, &gt; ' + THRESH.acqHigh +
-' % en bleu · σ &gt; ' + THRESH.sigma +
-' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.';
+        ' % en bleu · σ &gt; ' + THRESH.sigma +
+        ' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.';
     }
   }
 
-/* ---------- utilitaires ---------- */
+  /* ---------- utilitaires ---------- */
 
-const esc = (s) => String(s === null || s === undefined ? '' : s)
+  const esc = (s) => String(s === null || s === undefined ? '' : s)
     .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const fmt = (v, d) => {
-if (v === null || v === undefined || isNaN(v)) return '—';
-return Number(v).toFixed(d === undefined ? 2 : d).replace('.', ',');
+  const fmt = (v, d) => {
+    if (v === null || v === undefined || isNaN(v)) return '—';
+    return Number(v).toFixed(d === undefined ? 2 : d).replace('.', ',');
   };
 
-const sumObj = (o) => Object.values(o || {}).reduce((a, b) => a + Number(b || 0), 0);
+  const sumObj = (o) => Object.values(o || {}).reduce((a, b) => a + Number(b || 0), 0);
 
-function examValue(ex) {
-if (ex.note !== null && ex.note !== undefined) return fmt(ex.note, 3);
-if (ex.raw) return badge(ex.raw);
-return '—';
+  function examValue(ex) {
+    if (ex.note !== null && ex.note !== undefined) return fmt(ex.note, 3);
+    if (ex.raw) return badge(ex.raw);
+    return '—';
   }
 
-function acqPct(ue) {
-const tot = sumObj(ue.repartition);
-const acq = (ue.repartition || {}).ACQ || 0;
-return tot ? Math.round(acq / tot * 100) : null;
+  function acqPct(ue) {
+    const tot = sumObj(ue.repartition);
+    const acq = (ue.repartition || {}).ACQ || 0;
+    return tot ? Math.round(acq / tot * 100) : null;
   }
 
-function destroyAllCharts() {
-const seen = new Set();
-for (const c of charts) {
-if (!seen.has(c)) { seen.add(c); c.destroy(); }
+  function destroyAllCharts() {
+    const seen = new Set();
+    for (const c of charts) {
+      if (!seen.has(c)) { seen.add(c); c.destroy(); }
     }
     charts.length = 0;
   }
 
-function badge(code) {
-if (!code) return '<span class="badge b-NA">—</span>';
-const JURY = ['DISPENSE', 'SUBSTITUTION', 'SUGGERE', 'JURY_VALIDE', 'VALIDE'];
-const up = String(code).toUpperCase();
-const known = ['ADM', 'ACQ', 'AJ', 'NACQ', 'DEF', 'DIS', 'ABJ', 'ABI'].concat(JURY);
-const cls = known.indexOf(up) !== -1 ? 'b-' + up : 'b-NA';
-return '<span class="badge ' + cls + '">' + esc(code) + '</span>';
+  function badge(code) {
+    if (!code) return '<span class="badge b-NA">—</span>';
+    const JURY = ['DISPENSE', 'SUBSTITUTION', 'SUGGERE', 'JURY_VALIDE', 'VALIDE'];
+    const up = String(code).toUpperCase();
+    const known = ['ADM', 'ACQ', 'AJ', 'NACQ', 'DEF', 'DIS', 'ABJ', 'ABI'].concat(JURY);
+    const cls = known.indexOf(up) !== -1 ? 'b-' + up : 'b-NA';
+    return '<span class="badge ' + cls + '">' + esc(code) + '</span>';
   }
 
-function kpiCards(items) {
-return items.map((it) =>
-'<div class="card"><div class="t">' + it[0] + '</div>' +
-'<div class="v' + (it[3] ? ' ' + it[3] : '') + '">' + it[1] + '</div>' +
+  function kpiCards(items) {
+    return items.map((it) =>
+      '<div class="card"><div class="t">' + it[0] + '</div>' +
+      '<div class="v' + (it[3] ? ' ' + it[3] : '') + '">' + it[1] + '</div>' +
       (it[2] ? '<div class="s">' + it[2] + '</div>' : '') + '</div>'
     ).join('');
   }
 
-/* ---------- toggle PV original / notes recalculées ---------- */
+  /* ---------- toggle PV original / notes recalculées ---------- */
 
-let notesToggleSeq = 0;
-function notesToggleHtml() {
-if (!hasRecalcul()) return '';
-const uid = 'nt' + (++notesToggleSeq);
-return '<div class="toggle notes-toggle" data-nt="' + uid + '" title="Bascule entre les notes du PV et les notes recalculées depuis le MCC">' +
-'<button data-role="pv" class="' + (notesMode === 'pv' ? 'active' : '') + '">PV original</button>' +
-'<button data-role="recalc" class="' + (notesMode === 'recalc' ? 'active' : '') + '">Notes recalculées</button>' +
-'</div>';
+  let notesToggleSeq = 0;
+  function notesToggleHtml() {
+    if (!hasRecalcul()) return '';
+    const uid = 'nt' + (++notesToggleSeq);
+    return '<div class="toggle notes-toggle" data-nt="' + uid + '" title="Bascule entre les notes du PV et les notes recalculées depuis le MCC">' +
+      '<button data-role="pv" class="' + (notesMode === 'pv' ? 'active' : '') + '">PV original</button>' +
+      '<button data-role="recalc" class="' + (notesMode === 'recalc' ? 'active' : '') + '">Notes recalculées</button>' +
+      '</div>';
   }
 
-function initNotesToggle(onChange) {
+  function initNotesToggle(onChange) {
     document.querySelectorAll('.notes-toggle').forEach((box) => {
-if (box.__ntBound) {
-const bPv = box.querySelector('[data-role="pv"]');
-const bRecalc = box.querySelector('[data-role="recalc"]');
+      if (box.__ntBound) {
+        const bPv = box.querySelector('[data-role="pv"]');
+        const bRecalc = box.querySelector('[data-role="recalc"]');
         bPv.classList.toggle('active', notesMode === 'pv');
         bRecalc.classList.toggle('active', notesMode === 'recalc');
-return;
+        return;
       }
       box.__ntBound = true;
-const bPv = box.querySelector('[data-role="pv"]');
-const bRecalc = box.querySelector('[data-role="recalc"]');
+      const bPv = box.querySelector('[data-role="pv"]');
+      const bRecalc = box.querySelector('[data-role="recalc"]');
       bPv.addEventListener('click', () => {
-if (notesMode === 'pv') return;
+        if (notesMode === 'pv') return;
         notesMode = 'pv';
-try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
-onChange();
+        try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
+        onChange();
       });
       bRecalc.addEventListener('click', () => {
-if (notesMode === 'recalc') return;
+        if (notesMode === 'recalc') return;
         notesMode = 'recalc';
-try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
-onChange();
+        try { sessionStorage.setItem('apoNotesMode', notesMode); } catch (e) { /* ignoré */ }
+        onChange();
       });
     });
     document.querySelectorAll('.notes-toggle').forEach((box) => {
@@ -152,131 +152,131 @@ onChange();
     });
   }
 
-function recalculAt(index) {
-const R = (DATA && Array.isArray(DATA.recalculs)) ? DATA.recalculs : null;
-return (R && R[index]) || null;
+  function recalculAt(index) {
+    const R = (DATA && Array.isArray(DATA.recalculs)) ? DATA.recalculs : null;
+    return (R && R[index]) || null;
   }
 
-/* ---------- agrégats KPIs depuis DATA.recalculs ---------- */
+  /* ---------- agrégats KPIs depuis DATA.recalculs ---------- */
 
-function calcStats(arr) {
-const n = arr.length;
-if (!n) return { n: 0, mean: null, median: null, std: null, min: null, max: null };
-const sorted = arr.slice().sort((a, b) => a - b);
-const mean = arr.reduce((a, b) => a + b, 0) / n;
-const median = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
-const variance = n > 1 ? arr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (n - 1) : 0;
-return { n: n, mean: mean, median: median, std: Math.sqrt(variance), min: sorted[0], max: sorted[n - 1] };
+  function calcStats(arr) {
+    const n = arr.length;
+    if (!n) return { n: 0, mean: null, median: null, std: null, min: null, max: null };
+    const sorted = arr.slice().sort((a, b) => a - b);
+    const mean = arr.reduce((a, b) => a + b, 0) / n;
+    const median = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+    const variance = n > 1 ? arr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (n - 1) : 0;
+    return { n: n, mean: mean, median: median, std: Math.sqrt(variance), min: sorted[0], max: sorted[n - 1] };
   }
 
-function hist20(arr) {
-const counts = new Array(20).fill(0);
-for (const v of arr) {
-const c = Math.min(19, Math.max(0, Math.floor(Number(v))));
+  function hist20(arr) {
+    const counts = new Array(20).fill(0);
+    for (const v of arr) {
+      const c = Math.min(19, Math.max(0, Math.floor(Number(v))));
       counts[c]++;
     }
-const labels = [...Array(20).keys()].map(String);
-return { labels: labels, counts: counts };
+    const labels = [...Array(20).keys()].map(String);
+    return { labels: labels, counts: counts };
   }
 
-let _recalcAgg = null;
-function recalcAggregates() {
-if (!hasRecalcul()) return null;
-if (_recalcAgg) return _recalcAgg;
-const students = DATA.students || [];
-const all = [];
-const adm = [];
-const rep = { ADM: 0, AJ: 0, DEF: 0 };
-const ueStats = (DATA.ues || []).map(() => ({ vals: [], def: 0 }));
-for (let i = 0; i < students.length; i++) {
-const st = students[i];
-const rc = recalculAt(i);
-const rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
-const sem = (rc && rc.semestre) || null;
-let semDef = !!(sem && sem.statut === 'DEF');
-if (!semDef) {
-const uesPv = st.ues || [];
-for (let k = 0; k < uesPv.length; k++) {
-const up = uesPv[k];
-const r = rcUes[k] || null;
-const stat = (r && r.statut) || (up && up.resultat) || null;
-if (stat === 'DEF') { semDef = true; break; }
+  let _recalcAgg = null;
+  function recalcAggregates() {
+    if (!hasRecalcul()) return null;
+    if (_recalcAgg) return _recalcAgg;
+    const students = DATA.students || [];
+    const all = [];
+    const adm = [];
+    const rep = { ADM: 0, AJ: 0, DEF: 0 };
+    const ueStats = (DATA.ues || []).map(() => ({ vals: [], def: 0 }));
+    for (let i = 0; i < students.length; i++) {
+      const st = students[i];
+      const rc = recalculAt(i);
+      const rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
+      const sem = (rc && rc.semestre) || null;
+      let semDef = !!(sem && sem.statut === 'DEF');
+      if (!semDef) {
+        const uesPv = st.ues || [];
+        for (let k = 0; k < uesPv.length; k++) {
+          const up = uesPv[k];
+          const r = rcUes[k] || null;
+          const stat = (r && r.statut) || (up && up.resultat) || null;
+          if (stat === 'DEF') { semDef = true; break; }
         }
       }
-if (semDef) {
+      if (semDef) {
         rep.DEF++;
       } else if (sem && sem.moyenne !== null && sem.moyenne !== undefined) {
         all.push(Number(sem.moyenne));
-if (Number(sem.moyenne) >= 10) { rep.ADM++; adm.push(Number(sem.moyenne)); }
-else rep.AJ++;
+        if (Number(sem.moyenne) >= 10) { rep.ADM++; adm.push(Number(sem.moyenne)); }
+        else rep.AJ++;
       } else {
-const semPv = st.sem || {};
-if (semPv.resultat === 'DEF') rep.DEF++;
-else if (semPv.resultat === 'ADM') rep.ADM++;
-else rep.AJ++;
-if (semPv.note !== null && semPv.note !== undefined) {
+        const semPv = st.sem || {};
+        if (semPv.resultat === 'DEF') rep.DEF++;
+        else if (semPv.resultat === 'ADM') rep.ADM++;
+        else rep.AJ++;
+        if (semPv.note !== null && semPv.note !== undefined) {
           all.push(Number(semPv.note));
-if (Number(semPv.note) >= 10) adm.push(Number(semPv.note));
+          if (Number(semPv.note) >= 10) adm.push(Number(semPv.note));
         }
       }
-for (let k = 0; k < ueStats.length; k++) {
-const r = rcUes[k] || null;
-const up = (st.ues || [])[k] || {};
-if (r && r.statut === 'DEF') { ueStats[k].def++; continue; }
-if (r && r.moyenne !== null && r.moyenne !== undefined) {
+      for (let k = 0; k < ueStats.length; k++) {
+        const r = rcUes[k] || null;
+        const up = (st.ues || [])[k] || {};
+        if (r && r.statut === 'DEF') { ueStats[k].def++; continue; }
+        if (r && r.moyenne !== null && r.moyenne !== undefined) {
           ueStats[k].vals.push(Number(r.moyenne));
         } else if (up.note !== null && up.note !== undefined) {
           ueStats[k].vals.push(Number(up.note));
         }
       }
     }
-const sAll = calcStats(all);
-const sAdm = calcStats(adm);
+    const sAll = calcStats(all);
+    const sAdm = calcStats(adm);
     _recalcAgg = {
-effectif: students.length,
-repartition: rep,
-semNote: {
-n: sAll.n, mean: sAll.mean, median: sAll.median, std: sAll.std,
-hist: hist20(all)
+      effectif: students.length,
+      repartition: rep,
+      semNote: {
+        n: sAll.n, mean: sAll.mean, median: sAll.median, std: sAll.std,
+        hist: hist20(all)
       },
-semNoteAdmis: { n: sAdm.n, mean: sAdm.mean, median: sAdm.median, std: sAdm.std },
-ues: ueStats.map((u) => {
-const st = calcStats(u.vals);
-return {
-vals: u.vals, def: u.def,
-stats: {
-effectif: u.vals.length + u.def, acquis: u.vals.filter((v) => v >= 10).length,
-def: u.def, mean: st.mean, median: st.median, std: st.std,
-max: st.max, min: st.min
+      semNoteAdmis: { n: sAdm.n, mean: sAdm.mean, median: sAdm.median, std: sAdm.std },
+      ues: ueStats.map((u) => {
+        const st = calcStats(u.vals);
+        return {
+          vals: u.vals, def: u.def,
+          stats: {
+            effectif: u.vals.length + u.def, acquis: u.vals.filter((v) => v >= 10).length,
+            def: u.def, mean: st.mean, median: st.median, std: st.std,
+            max: st.max, min: st.min
           }
         };
       })
     };
-return _recalcAgg;
+    return _recalcAgg;
   }
 
-const TRAIT_LABELS = {
-abi_sc_zero: 'ABI sur SC → 0',
-abi_ac_def: 'ABI sur AC → DEF',
-note: 'Note conservée',
-abj_sc_retiree: 'ABJ sur SC → retirée',
-def: 'DEF'
+  const TRAIT_LABELS = {
+    abi_sc_zero: 'ABI sur SC → 0',
+    abi_ac_def: 'ABI sur AC → DEF',
+    note: 'Note conservée',
+    abj_sc_retiree: 'ABJ sur SC → retirée',
+    def: 'DEF'
   };
-const traitLabel = (t) => TRAIT_LABELS[t] || String(t || '').replace(/_/g, ' ');
+  const traitLabel = (t) => TRAIT_LABELS[t] || String(t || '').replace(/_/g, ' ');
 
-const vlines = {
-id: 'vlines',
-afterDatasetsDraw(chart) {
-const lines = (chart.options.plugins.vlines && chart.options.plugins.vlines.lines) || [];
-if (!lines.length) return;
-const x = chart.scales.x;
-const chartArea = chart.chartArea;
-if (!x || !chartArea) return;
-const ctx = chart.ctx;
+  const vlines = {
+    id: 'vlines',
+    afterDatasetsDraw(chart) {
+      const lines = (chart.options.plugins.vlines && chart.options.plugins.vlines.lines) || [];
+      if (!lines.length) return;
+      const x = chart.scales.x;
+      const chartArea = chart.chartArea;
+      if (!x || !chartArea) return;
+      const ctx = chart.ctx;
       ctx.save();
-for (const l of lines) {
-const clamped = Math.max(0, Math.min(20, l.x));
-const px = x.left + (clamped / 20) * (x.right - x.left);
+      for (const l of lines) {
+        const clamped = Math.max(0, Math.min(20, l.x));
+        const px = x.left + (clamped / 20) * (x.right - x.left);
         ctx.strokeStyle = l.color;
         ctx.lineWidth = 1.6;
         ctx.setLineDash(l.dash || [6, 4]);
@@ -284,13 +284,13 @@ const px = x.left + (clamped / 20) * (x.right - x.left);
         ctx.moveTo(px, chartArea.top);
         ctx.lineTo(px, chartArea.bottom);
         ctx.stroke();
-if (l.label) {
+        if (l.label) {
           ctx.setLineDash([]);
           ctx.fillStyle = l.color;
           ctx.font = '600 13px system-ui, sans-serif';
-const w = ctx.measureText(l.label).width;
-const lx = (px + 4 + w > chartArea.right) ? px - w - 6 : px + 4;
-const ly = chartArea.top + 14 + (l.offset || 0);
+          const w = ctx.measureText(l.label).width;
+          const lx = (px + 4 + w > chartArea.right) ? px - w - 6 : px + 4;
+          const ly = chartArea.top + 14 + (l.offset || 0);
           ctx.fillText(l.label, lx, ly);
         }
       }
@@ -298,109 +298,109 @@ const ly = chartArea.top + 14 + (l.offset || 0);
     }
   };
 
-function vlinesFor(s) {
-if (!s) return [];
-const out = [];
-if (s.mean !== null && s.mean !== undefined) {
+  function vlinesFor(s) {
+    if (!s) return [];
+    const out = [];
+    if (s.mean !== null && s.mean !== undefined) {
       out.push({ x: s.mean, color: '#111827', label: 'Moy. ' + fmt(s.mean) });
-if (s.std !== null && s.std !== undefined) {
+      if (s.std !== null && s.std !== undefined) {
         out.push({ x: s.mean - s.std, color: '#2563eb' });
         out.push({ x: s.mean + s.std, color: '#2563eb', label: '±σ', offset: 26 });
       }
     }
-if (s.median !== null && s.median !== undefined) {
+    if (s.median !== null && s.median !== undefined) {
       out.push({ x: s.median, color: '#7c3aed', label: 'Méd. ' + fmt(s.median), offset: 14 });
     }
-return out;
+    return out;
   }
 
-function hist(canvas, d, opts) {
+  function hist(canvas, d, opts) {
     opts = opts || {};
-if (canvas.__chart) {
-const idx = charts.indexOf(canvas.__chart);
-if (idx !== -1) charts.splice(idx, 1);
+    if (canvas.__chart) {
+      const idx = charts.indexOf(canvas.__chart);
+      if (idx !== -1) charts.splice(idx, 1);
       canvas.__chart.destroy();
     }
-const c = new Chart(canvas, {
-type: 'bar',
-data: {
-labels: (d.labels || []).map((l) => String(l)),
-datasets: [{
-label: opts.label || 'Effectif',
-data: d.counts || [],
-backgroundColor: opts.color || 'rgba(37,99,235,0.5)',
-borderColor: opts.color || 'rgba(37,99,235,0.95)',
-borderWidth: 1,
-barPercentage: 1,
-categoryPercentage: 1
+    const c = new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: (d.labels || []).map((l) => String(l)),
+        datasets: [{
+          label: opts.label || 'Effectif',
+          data: d.counts || [],
+          backgroundColor: opts.color || 'rgba(37,99,235,0.5)',
+          borderColor: opts.color || 'rgba(37,99,235,0.95)',
+          borderWidth: 1,
+          barPercentage: 1,
+          categoryPercentage: 1
         }]
       },
-options: {
-responsive: true,
-maintainAspectRatio: false,
-animation: { duration: 250 },
-scales: {
-x: {
-grid: { display: false },
-ticks: opts.mini ? { display: false } : { autoSkip: false, font: { size: 10 } },
-title: opts.mini
-? { display: false }
-: { display: true, text: 'Note /20 — chaque barre couvre [n ; n+1[' }
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: { duration: 250 },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: opts.mini ? { display: false } : { autoSkip: false, font: { size: 10 } },
+            title: opts.mini
+              ? { display: false }
+              : { display: true, text: 'Note /20 — chaque barre couvre [n ; n+1[' }
           },
-y: {
-beginAtZero: true,
-ticks: { display: !opts.mini, precision: 0 },
-title: opts.mini ? { display: false } : { display: true, text: 'Effectif' }
+          y: {
+            beginAtZero: true,
+            ticks: { display: !opts.mini, precision: 0 },
+            title: opts.mini ? { display: false } : { display: true, text: 'Effectif' }
           }
         },
-plugins: {
-legend: { display: false },
-tooltip: {
-callbacks: {
-title: (items) => 'Note [' + items[0].label + ' ; ' + (Number(items[0].label) + 1) + '[',
-label: (item) => 'Effectif : ' + item.raw
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              title: (items) => 'Note [' + items[0].label + ' ; ' + (Number(items[0].label) + 1) + '[',
+              label: (item) => 'Effectif : ' + item.raw
             }
           },
-vlines: { lines: opts.lines || [] }
+          vlines: { lines: opts.lines || [] }
         }
       }
     });
     canvas.__chart = c;
     charts.push(c);
-return c;
+    return c;
   }
 
-/* ---------- vue d'ensemble ---------- */
+  /* ---------- vue d'ensemble ---------- */
 
-function renderOverview() {
-try {
-renderOverviewInner();
+  function renderOverview() {
+    try {
+      renderOverviewInner();
     } catch (err) {
-const el = document.getElementById('main');
-if (el) {
+      const el = document.getElementById('main');
+      if (el) {
         el.innerHTML = '<div class="warn" style="border-radius:10px;margin:0">⚠ <b>Erreur d\'affichage</b> : ' +
-esc(err && err.message ? err.message : String(err)) +
-'<br><span class="muted">' + esc(err && err.stack ? String(err.stack).split('\n').slice(0, 4).join(' | ') : '') +
-'</span></div>';
+          esc(err && err.message ? err.message : String(err)) +
+          '<br><span class="muted">' + esc(err && err.stack ? String(err.stack).split('\n').slice(0, 4).join(' | ') : '') +
+          '</span></div>';
       }
-throw err;
+      throw err;
     }
   }
 
-function renderOverviewInner() {
-destroyAllCharts();
-const m = DATA.meta;
-const R = DATA.redoublants;
+  function renderOverviewInner() {
+    destroyAllCharts();
+    const m = DATA.meta;
+    const R = DATA.redoublants;
 
     document.getElementById('fileTitle').textContent = m.fileName || 'Analyse';
-const bits = [];
-if (m.fileNameParsed) {
+    const bits = [];
+    if (m.fileNameParsed) {
       bits.push(m.fileNameParsed.niveau + ' · ' + m.fileNameParsed.parcours +
         (m.fileNameParsed.semestre ? ' · ' + m.fileNameParsed.semestre : ''));
     }
-if (m.objetParsed) {
-if (m.objetParsed.annee) bits.push('Année ' + m.objetParsed.annee);
-if (m.objetParsed.session) bits.push('Session ' + m.objetParsed.session);
+    if (m.objetParsed) {
+      if (m.objetParsed.annee) bits.push('Année ' + m.objetParsed.annee);
+      if (m.objetParsed.session) bits.push('Session ' + m.objetParsed.session);
     }
     bits.push('Effectif ' + m.effectif);
     bits.push(m.nbUe + ' UE');
@@ -410,106 +410,106 @@ if (m.objetParsed.session) bits.push('Session ' + m.objetParsed.session);
     document.getElementById('warnings').innerHTML = (DATA.warnings || [])
       .map((x) => '<div class="warn">⚠ ' + esc(x) + '</div>').join('');
 
-const main = document.getElementById('main');
-const backLink = MULTI ? ('<a class="back" href="global.php?token=' + encodeURIComponent(TOKEN) + '">' +
-'← Retour à la vue globale (' + esc(MULTI.groupLabel) + ')</a>') : '';
+    const main = document.getElementById('main');
+    const backLink = MULTI ? ('<a class="back" href="global.php?token=' + encodeURIComponent(TOKEN) + '">' +
+      '← Retour à la vue globale (' + esc(MULTI.groupLabel) + ')</a>') : '';
     main.innerHTML =
       backLink +
-'<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Source des notes</h2>' + notesToggleHtml() +
-'<button class="btn small ghost section-toggle" data-target="source-notes">Masquer</button></div>' +
-'<div id="source-notes-content">' +
+      '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Source des notes</h2>' + notesToggleHtml() +
+      '<button class="btn small ghost section-toggle" data-target="source-notes">Masquer</button></div>' +
+      '<div id="source-notes-content">' +
       (hasRecalcul()
-? '<p class="muted" id="notesModeHint"></p>'
-: '<p class="muted">Recalcul MCC : aucune donnée de recalcul disponible pour cette analyse.</p>') +
-'</div>' +
-'</section>' +
-overviewKpisHtml() +
-(GROUP !== null ? appariementsValidationHtml() : '') +
-'<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Distribution des notes du semestre</h2>' +
-'<div class="toggle">' +
-'<button id="semAll" class="active">Tous les étudiants</button>' +
-'<button id="semAdmis">Admis uniquement</button>' +
+        ? '<p class="muted" id="notesModeHint"></p>'
+        : '<p class="muted">Recalcul MCC : aucune donnée de recalcul disponible pour cette analyse.</p>') +
+      '</div>' +
+      '</section>' +
+      overviewKpisHtml() +
+      (GROUP !== null ? appariementsValidationHtml() : '') +
+      '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Distribution des notes du semestre</h2>' +
+      '<div class="toggle">' +
+      '<button id="semAll" class="active">Tous les étudiants</button>' +
+      '<button id="semAdmis">Admis uniquement</button>' +
       ((R && R.matched > 0) ? '<button id="semRed">Redoublants</button>' : '') +
-'</div>' +
-'<button class="btn small ghost section-toggle" data-target="semestre-dist">Masquer</button></div>' +
-'<div id="semestre-dist-content">' +
-'<div class="chart-box tall"><canvas id="semCanvas"></canvas></div>' +
-'</div>' +
-'</section>' +
-ueStatsTableHtml() +
-'<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Matières (UE) — cliquer sur une carte pour le détail</h2>' +
-'<button class="btn small ghost section-toggle" data-target="ues-grid">Masquer</button></div>' +
-'<div id="ues-grid-content">' +
-'<div class="ue-grid">' + DATA.ues.map((ue, i) => ueCardHtml(ue, i)).join('') + '</div>' +
-'</div>' +
-'</section>' +
-redoublantsHtml() +
-semBorderlineHtml() +
-borderlineHtml() +
-absencesHtml() +
-examAbsencesHtml() +
-anomaliesHtml() +
-'<div class="footer">Analyse générée le ' + esc(m.generatedAt || '') +
-' · données conservées 24 h · token ' + esc(TOKEN.slice(0, 8)) + '…</div>';
+      '</div>' +
+      '<button class="btn small ghost section-toggle" data-target="semestre-dist">Masquer</button></div>' +
+      '<div id="semestre-dist-content">' +
+      '<div class="chart-box tall"><canvas id="semCanvas"></canvas></div>' +
+      '</div>' +
+      '</section>' +
+      ueStatsTableHtml() +
+      '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Matières (UE) — cliquer sur une carte pour le détail</h2>' +
+      '<button class="btn small ghost section-toggle" data-target="ues-grid">Masquer</button></div>' +
+      '<div id="ues-grid-content">' +
+      '<div class="ue-grid">' + DATA.ues.map((ue, i) => ueCardHtml(ue, i)).join('') + '</div>' +
+      '</div>' +
+      '</section>' +
+      redoublantsHtml() +
+      semBorderlineHtml() +
+      borderlineHtml() +
+      absencesHtml() +
+      examAbsencesHtml() +
+      anomaliesHtml() +
+      '<div class="footer">Analyse générée le ' + esc(m.generatedAt || '') +
+      ' · données conservées 24 h · token ' + esc(TOKEN.slice(0, 8)) + '…</div>';
 
-drawSemester();
+    drawSemester();
 
-const aggMini = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const aggMini = (notesMode === 'recalc') ? recalcAggregates() : null;
     main.querySelectorAll('canvas[data-mini]').forEach((cv) => {
-const idxMini = Number(cv.dataset.mini);
-let dMini = DATA.ues[idxMini].hist;
-if (aggMini && aggMini.ues[idxMini]) {
+      const idxMini = Number(cv.dataset.mini);
+      let dMini = DATA.ues[idxMini].hist;
+      if (aggMini && aggMini.ues[idxMini]) {
         dMini = hist20(aggMini.ues[idxMini].vals);
       }
-hist(cv, dMini, { mini: true });
+      hist(cv, dMini, { mini: true });
     });
 
     main.querySelectorAll('.ue-card').forEach((card) => {
       card.addEventListener('click', () => renderUeDetail(Number(card.dataset.ue)));
     });
 
-const semAll = document.getElementById('semAll');
-const semAdmis = document.getElementById('semAdmis');
-const semRed = document.getElementById('semRed');
+    const semAll = document.getElementById('semAll');
+    const semAdmis = document.getElementById('semAdmis');
+    const semRed = document.getElementById('semRed');
     semAll.addEventListener('click', () => { semMode = 'all'; semAll.classList.add('active'); semAdmis.classList.remove('active'); if (semRed) semRed.classList.remove('active'); drawSemester(); });
     semAdmis.addEventListener('click', () => { semMode = 'admis'; semAdmis.classList.add('active'); semAll.classList.remove('active'); if (semRed) semRed.classList.remove('active'); drawSemester(); });
-if (semRed) {
+    if (semRed) {
       semRed.addEventListener('click', () => { semMode = 'red'; semRed.classList.add('active'); semAll.classList.remove('active'); semAdmis.classList.remove('active'); drawSemester(); });
     }
 
-initNotesToggle(() => { renderOverview(); });
-updateNotesModeHint();
+    initNotesToggle(() => { renderOverview(); });
+    updateNotesModeHint();
 
-bindTableSort(document.getElementById('ueStatsTable'));
+    bindTableSort(document.getElementById('ueStatsTable'));
     document.querySelectorAll('#ueStatsTable tbody tr').forEach((tr) => {
       tr.addEventListener('click', () => renderUeDetail(Number(tr.dataset.i)));
     });
-bindTableSort(document.querySelector('.redou-table'));
+    bindTableSort(document.querySelector('.redou-table'));
     document.querySelectorAll('.redou-table tbody tr').forEach((tr) => {
       tr.addEventListener('click', () => renderUeDetail(Number(tr.dataset.i)));
     });
-bindStudentLinks();
+    bindStudentLinks();
 
-initSectionToggles();
+    initSectionToggles();
 
-const filterSuggestions = document.getElementById('filterSuggestions');
-if (filterSuggestions) {
+    const filterSuggestions = document.getElementById('filterSuggestions');
+    if (filterSuggestions) {
       filterSuggestions.addEventListener('change', (e) => {
         showOnlySuggestions = e.target.checked;
         renderOverview();
       });
     }
 
-const exportBtn = document.getElementById('exportReferentiel');
-if (exportBtn) {
+    const exportBtn = document.getElementById('exportReferentiel');
+    if (exportBtn) {
       exportBtn.addEventListener('click', (e) => {
         e.preventDefault();
         exportReferentiel();
       });
     }
 
-const exportFinalBtn = document.getElementById('exportAppariementsFinal');
-if (exportFinalBtn) {
+    const exportFinalBtn = document.getElementById('exportAppariementsFinal');
+    if (exportFinalBtn) {
       exportFinalBtn.addEventListener('click', (e) => {
         e.preventDefault();
         exportReferentielAvecCorrections();
@@ -517,27 +517,27 @@ if (exportFinalBtn) {
     }
   }
 
-function updateNotesModeHint() {
-const hint = document.getElementById('notesModeHint');
-if (!hint) return;
+  function updateNotesModeHint() {
+    const hint = document.getElementById('notesModeHint');
+    if (!hint) return;
     hint.textContent = notesMode === 'recalc'
-? 'Les statistiques ci-dessous utilisent les notes recalculées (règles ABI/ABJ/DIS + décisions jury issues du MCC). Comparez avec le PV original via la bascule.'
-: 'Les statistiques ci-dessous utilisent les notes du PV provisoire tels que publiés.';
+      ? 'Les statistiques ci-dessous utilisent les notes recalculées (règles ABI/ABJ/DIS + décisions jury issues du MCC). Comparez avec le PV original via la bascule.'
+      : 'Les statistiques ci-dessous utilisent les notes du PV provisoire tels que publiés.';
   }
 
-function overviewKpisHtml() {
-const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
-const k = agg || DATA.kpis;
-const R = DATA.redoublants || null;
-const rep = k.repartition || {};
-const pct = (n) => k.effectif ? (n / k.effectif * 100).toFixed(1).replace('.', ',') + ' %' : '—';
-const items = [
+  function overviewKpisHtml() {
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const k = agg || DATA.kpis;
+    const R = DATA.redoublants || null;
+    const rep = k.repartition || {};
+    const pct = (n) => k.effectif ? (n / k.effectif * 100).toFixed(1).replace('.', ',') + ' %' : '—';
+    const items = [
       ['Effectif', k.effectif, 'étudiants'],
     ];
-if (R) {
+    if (R) {
       items.push(['Redoublants', R.matched, R.requested !== R.matched
-? 'sur ' + R.requested + ' identifiant(s) fourni(s)'
-: 'tous identifiés']);
+        ? 'sur ' + R.requested + ' identifiant(s) fourni(s)'
+        : 'tous identifiés']);
     }
     items.push(
       ['ADM', rep.ADM || 0, pct(rep.ADM || 0)],
@@ -548,39 +548,39 @@ if (R) {
       ['Écart-type sem.', fmt(k.semNote.std)],
       ['Moyenne (admis)', fmt(k.semNoteAdmis.mean), 'n = ' + (k.semNoteAdmis.n || 0)]
     );
-return '<section><div class="kpis-row">' + kpiCards(items) + '</div></section>';
+    return '<section><div class="kpis-row">' + kpiCards(items) + '</div></section>';
   }
 
-/* ---------- NOUVEAU : validation des appariements ---------- */
+  /* ---------- NOUVEAU : validation des appariements ---------- */
 
-let appariementsCorrections = {};
+  let appariementsCorrections = {};
 
-function getAppariementKey(ueCode, exPvLibelle) {
-return ueCode + '|' + exPvLibelle;
-}
+  function getAppariementKey(ueCode, exPvLibelle) {
+    return ueCode + '|' + exPvLibelle;
+  }
 
-function getAppariementStatut(ueCode, exPvLibelle, statutOriginal) {
-const key = getAppariementKey(ueCode, exPvLibelle);
-const correction = appariementsCorrections[key];
-return correction ? correction.statut : statutOriginal;
-}
+  function getAppariementStatut(ueCode, exPvLibelle, statutOriginal) {
+    const key = getAppariementKey(ueCode, exPvLibelle);
+    const correction = appariementsCorrections[key];
+    return correction ? correction.statut : statutOriginal;
+  }
 
-function validerAppariement(ueCode, exPvLibelle) {
-const key = getAppariementKey(ueCode, exPvLibelle);
-appariementsCorrections[key] = {
-...appariementsCorrections[key],
-statut: 'valide'
-};
-renderOverview();
-}
+  function validerAppariement(ueCode, exPvLibelle) {
+    const key = getAppariementKey(ueCode, exPvLibelle);
+    appariementsCorrections[key] = {
+      ...appariementsCorrections[key],
+      statut: 'valide'
+    };
+    renderOverview();
+  }
 
-function corrigerAppariement(ueCode, exPvLibelle) {
-const key = getAppariementKey(ueCode, exPvLibelle);
-const correction = appariementsCorrections[key] || {};
+  function corrigerAppariement(ueCode, exPvLibelle) {
+    const key = getAppariementKey(ueCode, exPvLibelle);
+    const correction = appariementsCorrections[key] || {};
 
-const modal = document.createElement('div');
-modal.className = 'modal';
-modal.innerHTML = `
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.innerHTML = `
 <div class="modal-box small">
 <button class="modal-close" onclick="this.parentElement.parentElement.remove()">×</button>
 <h2>Corriger l'appariement</h2>
@@ -602,255 +602,338 @@ modal.innerHTML = `
 </div>
 </div>
 `;
-document.body.appendChild(modal);
+    document.body.appendChild(modal);
 
-document.getElementById('corrApply').addEventListener('click', () => {
-const libelle = document.getElementById('corrLibelle').value.trim();
-const type = document.getElementById('corrType').value;
-const coef = parseFloat(document.getElementById('corrCoef').value);
+    document.getElementById('corrApply').addEventListener('click', () => {
+      const libelle = document.getElementById('corrLibelle').value.trim();
+      const type = document.getElementById('corrType').value;
+      const coef = parseFloat(document.getElementById('corrCoef').value);
 
-appariementsCorrections[key] = {
-libelleMcc: libelle,
-type: type,
-coef: coef,
-statut: 'valide'
-};
+      appariementsCorrections[key] = {
+        libelleMcc: libelle,
+        type: type,
+        coef: coef,
+        statut: 'valide'
+      };
 
-modal.remove();
-renderOverview();
-});
-}
+      modal.remove();
+      renderOverview();
+    });
+  }
 
-function appariementsValidationHtml() {
-if (!hasRecalcul()) return '';
+  function appariementsValidationHtml() {
+    if (!hasRecalcul()) return '';
+    const students = DATA.students || [];
+    if (students.length === 0) return '';
 
-const students = DATA.students || [];
-if (students.length === 0) return '';
+    // CORRECTION : les UE optionnelles (Anglais OU Allemand au S3, etc.)
+    // mean qu'aucun étudiant ne porte toutes les UE du parcours. La tuile
+    // doit refléter TOUTES les UE du parcours : pour chaque UE, on prend les
+    // informations du PREMIER étudiant qui l'a réellement (notes au PV ou
+    // recalcul disponible) — indépendamment du fait qu'un redoublant l'ait
+    // obtenue en session précédente.
+    const uesPv = DATA.ues || [];
+    const rcAll = (DATA.recalculs && Array.isArray(DATA.recalculs)) ? DATA.recalculs : [];
+    const ueGroupsData = [];
+    for (let j = 0; j < uesPv.length; j++) {
+      const ue = uesPv[j];
+      let found = null;
+      for (let i = 0; i < students.length; i++) {
+        const uEtu = (students[i].ues || [])[j];
+        if (!uEtu) continue;
+        const rc = (rcAll[i] && Array.isArray(rcAll[i].ues)) ? rcAll[i].ues[j] : null;
+        const hasNotes = (uEtu.exams || []).some((ex) => String(ex.raw ?? '').trim() !== '');
+        if (hasNotes || rc !== null) { found = { i: i, uEtu: uEtu, rc: rc }; break; }
+      }
+      ueGroupsData.push({ ue: ue, found: found });
+    }
+    const ueGroups = [];
+    let totalAuto = 0;
+    let totalSuggere = 0;
+    let totalEchec = 0;
+    let totalValide = 0;
+    let totalNonAppariee = 0;
+    let totalSansRecalcul = 0;
 
-const firstStudent = students[0];
-const firstRc = recalculAt(0);
-if (!firstRc || !firstRc.ues) return '';
+    for (const item of ueGroupsData) {
+      const ue = item.ue;
+      const uEtu = item.found ? item.found.uEtu : null;
+      const rUe = item.found ? item.found.rc : null;
+      if (!ue || !uEtu) continue;
 
-const uesPv = firstStudent.ues || [];
-const rcUes = firstRc.ues;
+      // UE sans recalcul : on affiche un motif explicite au lieu de sauter.
+      // (rUe null = aucune note au PV ou session précédente — le pipeline ne
+      //  recalculce pas ces UE ; ce n'est pas un problème d'appariement.)
+      if (!rUe) {
+        totalSansRecalcul++;
+        ueGroups.push({
+          code: ue.code,
+          name: ue.name || ue.code,
+          sansRecalcul: true,
+          motif: uEtu.sessionPrecedente
+            ? 'Obtenue en session précédente — non recalculée.'
+            : 'Aucune note au PV — non recalculée.',
+          exams: []
+        });
+        continue;
+      }
 
-const ueGroups = [];
-let totalAuto = 0;
-let totalSuggere = 0;
-let totalEchec = 0;
-let totalValide = 0;
+      // UE non appariée (référentiel/MCC) : badge rouge, visible.
+      if (rUe.appariement && rUe.appariement.statut === 'non_appariee') {
+        totalNonAppariee++;
+        ueGroups.push({
+          code: ue.code,
+          name: ue.name || ue.code,
+          nonAppariee: true,
+          diagnostics: rUe.appariement.diagnostics || [],
+          exams: []
+        });
+        continue;
+      }
 
-for (let j = 0; j < uesPv.length; j++) {
-const ue = DATA.ues[j];
-const uEtu = uesPv[j];
-const rUe = rcUes[j];
+      // Garde-fou : UE présente mais sans structure examens (ne devrait pas arriver).
+      if (!rUe.examens) continue;
 
-if (!ue || !uEtu || !rUe || !rUe.examens) continue;
+      const examsPv = uEtu.exams || [];
+      const examsRc = rUe.examens;
+      const ueGroup = {
+        code: ue.code,
+        name: ue.name || ue.code,
+        nonAppariee: false,
+        exams: []
+      };
 
-const examsPv = uEtu.exams || [];
-const examsRc = rUe.examens;
+      for (let k = 0; k < examsRc.length; k++) {
+        const exRc = examsRc[k];
+        const exPv = examsPv[k] || {};
+        const statutOriginal = exRc.appariement_statut || 'echec';
+        const statut = getAppariementStatut(ue.code, exPv.name || exPv.code || '—', statutOriginal);
+        if (statutOriginal === 'auto') totalAuto++;
+        else if (statutOriginal === 'suggere') totalSuggere++;
+        else if (statutOriginal === 'echec') totalEchec++;
+        else if (statutOriginal === 'valide') totalValide++;
+        const key = getAppariementKey(ue.code, exPv.name || exPv.code || '—');
+        const correction = appariementsCorrections[key];
+        ueGroup.exams.push({
+          exPvLibelle: exPv.name || exPv.code || '—',
+          exRcLibelle: correction?.libelleMcc || exRc.libelle || '—',
+          type: correction?.type || exRc.type || '—',
+          coef: correction?.coef !== undefined ? correction.coef : (exRc.coef_mcc !== null && exRc.coef_mcc !== undefined ? exRc.coef_mcc : null),
+          statut: statut,
+          statutOriginal: statutOriginal,
+          estCorrige: !!correction
+        });
+      }
 
-const ueGroup = {
-code: ue.code,
-name: ue.name || ue.code,
-exams: []
-};
+      if (showOnlySuggestions) {
+        const hasSuggere = ueGroup.exams.some((e) => e.statutOriginal === 'suggere');
+        if (!hasSuggere) continue;
+      }
+      ueGroups.push(ueGroup);
+    }
 
-for (let k = 0; k < examsRc.length; k++) {
-const exRc = examsRc[k];
-const exPv = examsPv[k] || {};
+    if (ueGroups.length === 0) {
+      return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
+        '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
+        '<div id="appariements-content"><p class="muted">Aucun appariement à valider ou filtré.</p></div></section>';
+    }
 
-const statutOriginal = exRc.appariement_statut || 'echec';
-const statut = getAppariementStatut(ue.code, exPv.name || exPv.code || '—', statutOriginal);
+    // CORRECTION : « tout validé » exige en plus qu'aucune UE ne soit
+    // non appariée — sinon un parcours absent du référentiel passait
+    // silencieusement (ueGroups ne contenait que les UE couvertes).
+    const tousValides = totalNonAppariee === 0 && ueGroups.every((g) =>
+      g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto')
+    );
 
-if (statutOriginal === 'auto') totalAuto++;
-else if (statutOriginal === 'suggere') totalSuggere++;
-else if (statutOriginal === 'echec') totalEchec++;
-else if (statutOriginal === 'valide') totalValide++;
+    const groupsHtml = ueGroups.map((g) => {
+      if (g.nonAppariee) {
+        return '<div class="ue-group" style="margin-bottom:24px">' +
+          '<h3 style="margin-bottom:8px">' + esc(g.code) + ' — ' + esc(g.name) +
+          ' <span class="badge" style="background:#dc2626;color:#fff">non appariée</span></h3>' +
+          '<p class="muted">' + (g.diagnostics.length
+            ? esc(g.diagnostics.join(' · '))
+            : 'UE absente du référentiel / du MCC — parcours non couvert.') + '</p>' +
+          '</div>';
+      }
+      if (g.nonAppariee || g.sansRecalcul) {
+        const isNa = g.sansRecalcul;
+        return '<div class="ue-group" style="margin-bottom:24px">' +
+          '<h3 style="margin-bottom:8px">' + esc(g.code) + ' — ' + esc(g.name) + ' ' +
+          (isNa
+            ? '<span class="badge b-NA">non recalculée</span>'
+            : '<span class="badge" style="background:#dc2626;color:#fff">non appariée</span>') +
+          '</h3>' +
+          '<p class="muted">' + (isNa
+            ? esc(g.motif)
+            : esc(g.diagnostics.length ? g.diagnostics.join(' · ') : 'UE absente du référentiel / du MCC.')) + '</p>' +
+          '</div>';
+      }
+      const examsHtml = g.exams.map((e) => {
+        const badgeCls = e.statut === 'valide' || e.statut === 'auto' ? 'b-VALIDE' :
+          e.statut === 'suggere' ? 'b-SUGGERE' : 'b-NA';
+        const badgeLabel = e.statut === 'valide' ? 'validé' :
+          e.statut === 'auto' ? 'auto' :
+            e.statut === 'suggere' ? 'suggéré' : 'échec';
+        return '<tr>' +
+          '<td>' + esc(e.exPvLibelle) + '</td>' +
+          '<td>' + esc(e.exRcLibelle) + '</td>' +
+          '<td><span style="color:' + (e.type === 'SC' ? '#2563eb' : e.type === 'AC' ? '#dc2626' : '#6b7280') + ';font-weight:600">' + esc(e.type) + '</span></td>' +
+          '<td>' + (e.coef !== null ? fmt(e.coef, 2) : '—') + '</td>' +
+          '<td><span class="badge ' + badgeCls + '">' + badgeLabel + '</span>' +
+          (e.estCorrige ? ' <span class="muted" title="Corrigé manuellement">(corrigé)</span>' : '') +
+          '</td>' +
+          '<td>' +
+          (e.statutOriginal === 'suggere' && e.statut !== 'valide'
+            ? '<button class="btn small" onclick="validerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Valider</button> ' +
+            '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Corriger</button>'
+            : (e.statut === 'valide'
+              ? '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Modifier</button>'
+              : '—')) +
+          '</td>' +
+          '</tr>';
+      }).join('');
+      const totalCoefs = g.exams.reduce((sum, e) => sum + (parseFloat(e.coef) || 0), 0);
+      return '<div class="ue-group" style="margin-bottom:24px">' +
+        '<h3 style="margin-bottom:12px">' + esc(g.code) + ' — ' + esc(g.name) + ' <span class="muted" style="font-size:13px">(Σ coef: ' + fmt(totalCoefs, 2) + ')</span></h3>' +
+        '<div class="table-wrap"><table><thead><tr>' +
+        '<th>Épreuve PV</th><th>Épreuve MCC</th><th>Type</th><th>Coef</th><th>Statut</th><th>Actions</th>' +
+        '</tr></thead><tbody>' + examsHtml + '</tbody></table></div>' +
+        '</div>';
+    }).join('');
 
-const key = getAppariementKey(ue.code, exPv.name || exPv.code || '—');
-const correction = appariementsCorrections[key];
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
+      '<label style="margin-left:16px;font-size:13px"><input type="checkbox" id="filterSuggestions"' + (showOnlySuggestions ? ' checked' : '') + '> Afficher uniquement les suggestions</label>' +
+      '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
+      '<div id="appariements-content">' +
+      '<p class="muted">Total : <b>' + totalAuto + '</b> auto · <b style="color:#d97706">' + totalSuggere + '</b> suggérés · <b style="color:#16a34a">' + totalValide + '</b> validés · <b style="color:#dc2626">' + totalEchec + '</b> échecs · <b style="color:#dc2626;font-weight:700">' + totalNonAppariee + '</b> non appariée(s) · <b>' + totalSansRecalcul + '</b> non recalculée(s)</p>' +
+      groupsHtml +
+      '<div style="margin-top:24px;text-align:center">' +
+      (tousValides
+        ? '<button class="btn" id="exportAppariementsFinal">📋 Exporter le référentiel d\'appariement</button>'
+        : '<p class="muted">⚠ Export disponible une fois tous les appariements validés ou corrigés' +
+        (totalNonAppariee > 0
+          ? ' — et ' + totalNonAppariee + ' UE non appariée(s) à couvrir dans le référentiel.'
+          : '.') + '</p>') +
+      '</div>' +
+      '</div></section>';
+  }
 
-ueGroup.exams.push({
-exPvLibelle: exPv.name || exPv.code || '—',
-exRcLibelle: correction?.libelleMcc || exRc.libelle || '—',
-type: correction?.type || exRc.type || '—',
-coef: correction?.coef !== undefined ? correction.coef : (exRc.coef_mcc !== null && exRc.coef_mcc !== undefined ? exRc.coef_mcc : null),
-statut: statut,
-statutOriginal: statutOriginal,
-estCorrige: !!correction
-});
-}
+  window.validerAppariement = validerAppariement;
+  window.corrigerAppariement = corrigerAppariement;
 
-if (showOnlySuggestions) {
-const hasSuggere = ueGroup.exams.some((e) => e.statutOriginal === 'suggere');
-if (!hasSuggere) continue;
-}
+  function exportReferentielAvecCorrections() {
+    if (!hasRecalcul()) return;
 
-ueGroups.push(ueGroup);
-}
+    const referentiel = {
+      version: 2,
+      cohorte: {
+        parcours: DATA.meta.fileNameParsed?.parcours || 'INCONNU',
+        semestre: DATA.meta.fileNameParsed?.semestre || 'S?',
+        annee: DATA.meta.objetParsed?.annee || new Date().getFullYear() + '/' + (new Date().getFullYear() + 1)
+      },
+      genereLe: new Date().toISOString(),
+      ues: {}
+    };
 
-if (ueGroups.length === 0) {
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
-'<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
-'<div id="appariements-content"><p class="muted">Aucun appariement à valider ou filtré.</p></div></section>';
-}
+    const studentsAll = DATA.students || [];
+    const rcAll = (DATA.recalculs && Array.isArray(DATA.recalculs)) ? DATA.recalculs : [];
+    if (!studentsAll.length) {
+      alert('Données students manquantes.');
+      return;
+    }
 
-const tousValides = ueGroups.every((g) =>
-g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto')
-);
+    // CORRECTION : couvrir TOUTES les UE du parcours (pas seulement celles du
+    // premier étudiant) — les UE optionnelles (Anglais OU Allemand…) et celles
+    // portées par d'autres étudiants doivent être exportées, sinon cercle
+    // vicieux : non exportée → jamais couverte → jamais appariée.
+    DATA.ues.forEach((ue, i) => {
+      if (!ue) return;
 
-const groupsHtml = ueGroups.map((g) => {
-const examsHtml = g.exams.map((e) => {
-const badgeCls = e.statut === 'valide' || e.statut === 'auto' ? 'b-VALIDE' :
-e.statut === 'suggere' ? 'b-SUGGERE' : 'b-NA';
-const badgeLabel = e.statut === 'valide' ? 'validé' :
-e.statut === 'auto' ? 'auto' :
-e.statut === 'suggere' ? 'suggéré' : 'échec';
+      // Premier étudiant qui a réellement cette UE (notes au PV ou recalcul).
+      let uEtu = null;
+      let rcUe = null;
+      for (let s = 0; s < studentsAll.length; s++) {
+        const u = (studentsAll[s].ues || [])[i];
+        if (!u) continue;
+        const rc = (rcAll[s] && Array.isArray(rcAll[s].ues)) ? rcAll[s].ues[i] : null;
+        const hasNotes = (u.exams || []).some((ex) => String(ex.raw ?? '').trim() !== '');
+        if (hasNotes || rc !== null) { uEtu = u; rcUe = rc; break; }
+      }
+      if (!uEtu) return; // aucune trace de cette UE : rien à exporter
 
-return '<tr>' +
-'<td>' + esc(e.exPvLibelle) + '</td>' +
-'<td>' + esc(e.exRcLibelle) + '</td>' +
-'<td><span style="color:' + (e.type === 'SC' ? '#2563eb' : e.type === 'AC' ? '#dc2626' : '#6b7280') + ';font-weight:600">' + esc(e.type) + '</span></td>' +
-'<td>' + (e.coef !== null ? fmt(e.coef, 2) : '—') + '</td>' +
-'<td><span class="badge ' + badgeCls + '">' + badgeLabel + '</span>' +
-(e.estCorrige ? ' <span class="muted" title="Corrigé manuellement">(corrigé)</span>' : '') +
-'</td>' +
-'<td>' +
-(e.statutOriginal === 'suggere' && e.statut !== 'valide'
-? '<button class="btn small" onclick="validerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Valider</button> ' +
-    '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Corriger</button>'
-: (e.statut === 'valide'
-? '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Modifier</button>'
-: '—')) +
-'</td>' +
-'</tr>';
-}).join('');
+      const isNonAppariee = !!(rcUe && rcUe.appariement && rcUe.appariement.statut === 'non_appariee');
+      const hasExamens = !!(rcUe && rcUe.examens && rcUe.examens.length);
+      if (!isNonAppariee && !hasExamens) return; // UE sans notes ni appariement
 
-const totalCoefs = g.exams.reduce((sum, e) => sum + (parseFloat(e.coef) || 0), 0);
-return '<div class="ue-group" style="margin-bottom:24px">' +
-'<h3 style="margin-bottom:12px">' + esc(g.code) + ' — ' + esc(g.name) + ' <span class="muted" style="font-size:13px">(Σ coef: ' + fmt(totalCoefs, 2) + ')</span></h3>' +
-'<div class="table-wrap"><table><thead><tr>' +
-'<th>Épreuve PV</th><th>Épreuve MCC</th><th>Type</th><th>Coef</th><th>Statut</th><th>Actions</th>' +
-'</tr></thead><tbody>' + examsHtml + '</tbody></table></div>' +
-'</div>';
-}).join('');
+      const ueEntry = {
+        libelle: ue.name || ue.code,
+        ects: uEtu.credits || null,
+        epreuves: [],
+        appariements: {}
+      };
 
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
-'<label style="margin-left:16px;font-size:13px"><input type="checkbox" id="filterSuggestions"' + (showOnlySuggestions ? ' checked' : '') + '> Afficher uniquement les suggestions</label>' +
-'<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
-'<div id="appariements-content">' +
-'<p class="muted">Total : <b>' + totalAuto + '</b> auto · <b style="color:#d97706">' + totalSuggere + '</b> suggérés · <b style="color:#16a34a">' + totalValide + '</b> validés · <b style="color:#dc2626">' + totalEchec + '</b> échecs</p>' +
-groupsHtml +
-'<div style="margin-top:24px;text-align:center">' +
-(tousValides
-? '<button class="btn" id="exportAppariementsFinal">📋 Exporter le référentiel d\'appariement</button>'
-: '<p class="muted">⚠ Export disponible une fois tous les appariements validés ou corrigés.</p>') +
-'</div>' +
-'</div></section>';
-}
+      if (hasExamens) {
+        rcUe.examens.forEach((ex, j) => {
+          if (!ex.libelle) return;
+          const exPv = (uEtu.exams || [])[j] || null;
+          const exPvLibelle = exPv ? (exPv.name || exPv.code || '—') : '—';
+          const key = getAppariementKey(ue.code, exPvLibelle);
+          const correction = appariementsCorrections[key];
 
-window.validerAppariement = validerAppariement;
-window.corrigerAppariement = corrigerAppariement;
+          ueEntry.epreuves.push({
+            ref: ex.libelle,
+            libelle: correction?.libelleMcc || ex.libelle,
+            type: correction?.type || ex.type || '',
+            coef: correction?.coef !== undefined ? correction.coef : (ex.coef_mcc !== null && ex.coef_mcc !== undefined ? ex.coef_mcc : null),
+            origine: correction ? 'manuel' : 'mcc'
+          });
 
-function exportReferentielAvecCorrections() {
-if (!hasRecalcul()) return;
+          const statut = getAppariementStatut(ue.code, exPvLibelle, ex.appariement_statut || 'echec');
+          if (statut === 'valide' || statut === 'auto') {
+            ueEntry.appariements[exPvLibelle] = {
+              epreuve: ex.libelle,
+              statut: 'valide',
+              noteJury: ''
+            };
+          }
+        });
+      }
 
-const referentiel = {
-version: 2,
-cohorte: {
-parcours: DATA.meta.fileNameParsed?.parcours || 'INCONNU',
-semestre: DATA.meta.fileNameParsed?.semestre || 'S?',
-annee: DATA.meta.objetParsed?.annee || new Date().getFullYear() + '/' + (new Date().getFullYear() + 1)
-},
-genereLe: new Date().toISOString(),
-ues: {}
-};
+      if (ueEntry.epreuves.length > 0 || isNonAppariee) {
+        referentiel.ues[ue.code] = ueEntry;
+      }
+    });
 
-const firstStudent = (DATA.students || [])[0];
-if (!firstStudent || !firstStudent.ues) {
-alert('Données students manquantes.');
-return;
-}
+    const blob = new Blob([JSON.stringify(referentiel, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'appariements_' + (DATA.meta.fileNameParsed?.parcours || 'inconnu') +
+      '_' + (DATA.meta.fileNameParsed?.semestre || 'S?') +
+      '_' + new Date().toISOString().split('T')[0] + '.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
-firstStudent.ues.forEach((u, i) => {
-const ue = DATA.ues[i];
-if (!ue) return;
-
-const rc = recalculAt(0);
-const rcUe = rc && rc.ues && rc.ues[i] ? rc.ues[i] : null;
-if (!rcUe || !rcUe.examens) return;
-
-const ueEntry = {
-libelle: ue.name || ue.code,
-ects: u.credits || null,
-epreuves: [],
-appariements: {}
-};
-
-rcUe.examens.forEach((ex, j) => {
-if (!ex.libelle) return;
-
-const uEtu = (DATA.students || [])[0];
-const exPv = uEtu && uEtu.ues && uEtu.ues[i] && uEtu.ues[i].exams ? uEtu.ues[i].exams[j] : null;
-const exPvLibelle = exPv ? (exPv.name || exPv.code || '—') : '—';
-
-const key = getAppariementKey(ue.code, exPvLibelle);
-const correction = appariementsCorrections[key];
-
-ueEntry.epreuves.push({
-ref: ex.libelle,
-libelle: correction?.libelleMcc || ex.libelle,
-type: correction?.type || ex.type || '',
-coef: correction?.coef !== undefined ? correction.coef : (ex.coef_mcc || null),
-origine: correction ? 'manuel' : 'mcc'
-});
-
-const statut = getAppariementStatut(ue.code, exPvLibelle, ex.appariement_statut || 'echec');
-if (statut === 'valide' || statut === 'auto') {
-ueEntry.appariements[exPvLibelle] = {
-epreuve: ex.libelle,
-statut: 'valide',
-noteJury: ''
-};
-}
-});
-
-if (ueEntry.epreuves.length > 0) {
-referentiel.ues[ue.code] = ueEntry;
-}
-});
-
-const blob = new Blob([JSON.stringify(referentiel, null, 2)], { type: 'application/json' });
-const url = URL.createObjectURL(blob);
-const a = document.createElement('a');
-a.href = url;
-a.download = 'appariements_' + (DATA.meta.fileNameParsed?.parcours || 'inconnu') +
-'_' + (DATA.meta.fileNameParsed?.semestre || 'S?') +
-'_' + new Date().toISOString().split('T')[0] + '.json';
-a.click();
-URL.revokeObjectURL(url);
-}
-
-function initSectionToggles() {
+  function initSectionToggles() {
     document.querySelectorAll('.section-toggle').forEach((btn) => {
       btn.addEventListener('click', () => {
-const targetId = btn.dataset.target;
-const content = document.getElementById(targetId + '-content');
-if (!content) return;
+        const targetId = btn.dataset.target;
+        const content = document.getElementById(targetId + '-content');
+        if (!content) return;
 
-const isHidden = content.style.display === 'none';
+        const isHidden = content.style.display === 'none';
         content.style.display = isHidden ? '' : 'none';
         btn.textContent = isHidden ? 'Masquer' : 'Afficher';
       });
     });
   }
 
-function drawSemester() {
-const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
-const R = DATA.redoublants;
-let d, s;
-if (!agg && semMode === 'red' && R && R.matched > 0) {
+  function drawSemester() {
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const R = DATA.redoublants;
+    let d, s;
+    if (!agg && semMode === 'red' && R && R.matched > 0) {
       d = R.kpis.histSem;
       s = R.kpis.semNote;
     } else if (agg) {
@@ -863,141 +946,141 @@ if (!agg && semMode === 'red' && R && R.matched > 0) {
       d = DATA.kpis.histSem;
       s = DATA.kpis.semNote;
     }
-hist(document.getElementById('semCanvas'), d, { lines: vlinesFor(s) });
+    hist(document.getElementById('semCanvas'), d, { lines: vlinesFor(s) });
   }
 
-function ueCardHtml(ue, i) {
-const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
-const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
-const p = (agg && agg.ues[i])
-? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
-: acqPct(ue);
-const acqSpan = p === null
-? '<span class="acq-cell">ACQ <b>—</b></span>'
-: '<span class="acq-cell ' + acqCls(p) + '">ACQ <b>' + p + ' %</b></span>';
-const sigSpan = (s.std === null || s.std === undefined)
-? '<span class="sigma-cell">σ <b>—</b></span>'
-: '<span class="sigma-cell ' + sigmaCls(s.std) + '">σ <b>' + fmt(s.std) + '</b></span>';
-return '<div class="ue-card" data-ue="' + i + '">' +
-'<div class="code">' + esc(ue.code) + '</div>' +
-'<div class="name">' + esc(ue.name || '—') + '</div>' +
-'<div class="ue-mini"><canvas data-mini="' + i + '"></canvas></div>' +
-'<div class="row"><span>Eff. <b>' + s.effectif + '</b></span><span>Admis <b>' + s.acquis + '</b></span></div>' +
-'<div class="row"><span>Moy. <b>' + fmt(s.mean) + '</b></span>' + acqSpan + '</div>' +
-'<div class="row">' +
+  function ueCardHtml(ue, i) {
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
+    const p = (agg && agg.ues[i])
+      ? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
+      : acqPct(ue);
+    const acqSpan = p === null
+      ? '<span class="acq-cell">ACQ <b>—</b></span>'
+      : '<span class="acq-cell ' + acqCls(p) + '">ACQ <b>' + p + ' %</b></span>';
+    const sigSpan = (s.std === null || s.std === undefined)
+      ? '<span class="sigma-cell">σ <b>—</b></span>'
+      : '<span class="sigma-cell ' + sigmaCls(s.std) + '">σ <b>' + fmt(s.std) + '</b></span>';
+    return '<div class="ue-card" data-ue="' + i + '">' +
+      '<div class="code">' + esc(ue.code) + '</div>' +
+      '<div class="name">' + esc(ue.name || '—') + '</div>' +
+      '<div class="ue-mini"><canvas data-mini="' + i + '"></canvas></div>' +
+      '<div class="row"><span>Eff. <b>' + s.effectif + '</b></span><span>Admis <b>' + s.acquis + '</b></span></div>' +
+      '<div class="row"><span>Moy. <b>' + fmt(s.mean) + '</b></span>' + acqSpan + '</div>' +
+      '<div class="row">' +
       (ue.nbSessionPrecedente ? '<span>Sess. préc. <b>' + ue.nbSessionPrecedente + '</b></span>' : '<span></span>') +
       sigSpan + '</div>' +
-'</div>';
+      '</div>';
   }
 
-function acqTd(p) {
-return p === null
-? '<td class="acq-cell">—</td>'
-: '<td class="acq-cell ' + acqCls(p) + '">' + p + ' %</td>';
+  function acqTd(p) {
+    return p === null
+      ? '<td class="acq-cell">—</td>'
+      : '<td class="acq-cell ' + acqCls(p) + '">' + p + ' %</td>';
   }
-function sigmaTd(v) {
-return '<td class="sigma-cell' + (v !== null && v !== undefined ? ' ' + sigmaCls(v) : '') + '">' + fmt(v) + '</td>';
+  function sigmaTd(v) {
+    return '<td class="sigma-cell' + (v !== null && v !== undefined ? ' ' + sigmaCls(v) : '') + '">' + fmt(v) + '</td>';
   }
 
-function ueStatsTableHtml() {
-const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
-const rows = DATA.ues.map((ue, i) => {
-const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
-const c = ue.statsSessionCourante;
-const sessPrec = (agg && agg.ues[i]) ? (agg.ues[i].def && ue.nbSessionPrecedente ? ue.nbSessionPrecedente : ue.nbSessionPrecedente) : ue.nbSessionPrecedente;
-const acqP = (agg && agg.ues[i])
-? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
-: acqPct(ue);
-return '<tr data-i="' + i + '">' +
-'<td class="mono">' + esc(ue.code) + '</td>' +
-'<td>' + esc(ue.name || '—') + '</td>' +
-'<td>' + s.effectif + '</td><td>' + s.acquis + '</td>' +
-acqTd(acqP) +
-'<td>' + fmt(s.mean) + '</td><td>' + fmt(s.median) + '</td>' +
-sigmaTd(s.std) +
-'<td>' + fmt(s.max, 3) + '</td><td>' + fmt(s.min, 3) + '</td>' +
-'<td>' + sessPrec + '</td>' +
-'<td class="cur">' + c.effectif + '</td><td class="cur">' + fmt(c.mean) + '</td>' +
-'</tr>';
+  function ueStatsTableHtml() {
+    const agg = (notesMode === 'recalc') ? recalcAggregates() : null;
+    const rows = DATA.ues.map((ue, i) => {
+      const s = (agg && agg.ues[i]) ? agg.ues[i].stats : ue.stats;
+      const c = ue.statsSessionCourante;
+      const sessPrec = (agg && agg.ues[i]) ? (agg.ues[i].def && ue.nbSessionPrecedente ? ue.nbSessionPrecedente : ue.nbSessionPrecedente) : ue.nbSessionPrecedente;
+      const acqP = (agg && agg.ues[i])
+        ? (s.effectif ? Math.round(s.acquis / s.effectif * 100) : null)
+        : acqPct(ue);
+      return '<tr data-i="' + i + '">' +
+        '<td class="mono">' + esc(ue.code) + '</td>' +
+        '<td>' + esc(ue.name || '—') + '</td>' +
+        '<td>' + s.effectif + '</td><td>' + s.acquis + '</td>' +
+        acqTd(acqP) +
+        '<td>' + fmt(s.mean) + '</td><td>' + fmt(s.median) + '</td>' +
+        sigmaTd(s.std) +
+        '<td>' + fmt(s.max, 3) + '</td><td>' + fmt(s.min, 3) + '</td>' +
+        '<td>' + sessPrec + '</td>' +
+        '<td class="cur">' + c.effectif + '</td><td class="cur">' + fmt(c.mean) + '</td>' +
+        '</tr>';
     }).join('');
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Statistiques par UE</h2>' +
-notesToggleHtml() +
-'<div class="actions">' +
-'<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue">CSV — toutes notes</a>' +
-'<a class="btn small ghost" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue_cur">CSV — session courante</a>' +
-'<button class="btn small ghost section-toggle" data-target="ue-stats">Masquer</button>' +
-'</div></div>' +
-'<div id="ue-stats-content">' +
-'<div class="table-wrap"><table id="ueStatsTable"><thead><tr>' +
-'<th>CODE</th><th>Matière</th>' +
-'<th data-numeric="1">Eff.</th><th data-numeric="1">Admis (≥10)</th>' +
-'<th data-numeric="1">ACQ %</th><th data-numeric="1">Moy.</th><th data-numeric="1">Méd.</th>' +
-'<th data-numeric="1">σ</th><th data-numeric="1">Max</th><th data-numeric="1">Min</th>' +
-'<th data-numeric="1" title="Acquis obtenus en session précédente">Sess. préc.</th>' +
-'<th data-numeric="1" title="Variante : session courante uniquement">Eff. (cur.)</th>' +
-'<th data-numeric="1" title="Variante : session courante uniquement">Moy. (cur.)</th>' +
-'</tr></thead><tbody>' + rows + '</tbody></table></div>' +
-'<p class="muted" id="thHint">' + (notesMode === 'recalc' ? '<b>Notes recalculées</b> (moyennes UE issues du MCC ; UE non recalculée = note PV conservée ; « Sess. préc. » et session courante non recalculées). ' : '') + 'ACQ &lt; ' + THRESH.acqLow + ' % en rouge, &gt; ' + THRESH.acqHigh + ' % en bleu · σ &gt; ' + THRESH.sigma + ' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.</p>' +
-'</div>' +
-'</section>';
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Statistiques par UE</h2>' +
+      notesToggleHtml() +
+      '<div class="actions">' +
+      '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue">CSV — toutes notes</a>' +
+      '<a class="btn small ghost" href="api/export.php?token=' + TOKEN + '&type=csv:stats_ue_cur">CSV — session courante</a>' +
+      '<button class="btn small ghost section-toggle" data-target="ue-stats">Masquer</button>' +
+      '</div></div>' +
+      '<div id="ue-stats-content">' +
+      '<div class="table-wrap"><table id="ueStatsTable"><thead><tr>' +
+      '<th>CODE</th><th>Matière</th>' +
+      '<th data-numeric="1">Eff.</th><th data-numeric="1">Admis (≥10)</th>' +
+      '<th data-numeric="1">ACQ %</th><th data-numeric="1">Moy.</th><th data-numeric="1">Méd.</th>' +
+      '<th data-numeric="1">σ</th><th data-numeric="1">Max</th><th data-numeric="1">Min</th>' +
+      '<th data-numeric="1" title="Acquis obtenus en session précédente">Sess. préc.</th>' +
+      '<th data-numeric="1" title="Variante : session courante uniquement">Eff. (cur.)</th>' +
+      '<th data-numeric="1" title="Variante : session courante uniquement">Moy. (cur.)</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<p class="muted" id="thHint">' + (notesMode === 'recalc' ? '<b>Notes recalculées</b> (moyennes UE issues du MCC ; UE non recalculée = note PV conservée ; « Sess. préc. » et session courante non recalculées). ' : '') + 'ACQ &lt; ' + THRESH.acqLow + ' % en rouge, &gt; ' + THRESH.acqHigh + ' % en bleu · σ &gt; ' + THRESH.sigma + ' en rouge (modifiables via ⚙). Clic sur un en-tête : trier · clic sur une ligne : détail de la matière.</p>' +
+      '</div>' +
+      '</section>';
   }
 
-function bindTableSort(table) {
-if (!table) return;
-let state = { col: null, dir: 1 };
+  function bindTableSort(table) {
+    if (!table) return;
+    let state = { col: null, dir: 1 };
     table.querySelectorAll('thead th').forEach((th, idx) => {
-const col = idx + 1;
-const isNum = th.dataset.numeric === '1';
+      const col = idx + 1;
+      const isNum = th.dataset.numeric === '1';
       th.addEventListener('click', () => {
         state = state.col === col ? { col: col, dir: -state.dir } : { col: col, dir: 1 };
-const tbody = table.querySelector('tbody');
-const rows = Array.from(tbody.querySelectorAll('tr'));
+        const tbody = table.querySelector('tbody');
+        const rows = Array.from(tbody.querySelectorAll('tr'));
         rows.sort((a, b) => {
-const va = a.children[col - 1].textContent.trim();
-const vb = b.children[col - 1].textContent.trim();
-if (isNum) {
-const na = parseFloat(String(va).replace(',', '.'));
-const nb = parseFloat(String(vb).replace(',', '.'));
-if (!isNaN(na) && !isNaN(nb)) return (na - nb) * state.dir;
-if (!isNaN(na)) return -state.dir;
-if (!isNaN(nb)) return state.dir;
-return 0;
+          const va = a.children[col - 1].textContent.trim();
+          const vb = b.children[col - 1].textContent.trim();
+          if (isNum) {
+            const na = parseFloat(String(va).replace(',', '.'));
+            const nb = parseFloat(String(vb).replace(',', '.'));
+            if (!isNaN(na) && !isNaN(nb)) return (na - nb) * state.dir;
+            if (!isNaN(na)) return -state.dir;
+            if (!isNaN(nb)) return state.dir;
+            return 0;
           }
-return String(va).localeCompare(String(vb), 'fr') * state.dir;
+          return String(va).localeCompare(String(vb), 'fr') * state.dir;
         });
         rows.forEach((r) => tbody.appendChild(r));
       });
     });
   }
 
-function redoublantsHtml() {
-const R = DATA.redoublants;
-if (!R) return '';
-const src = DATA.meta.redoublantSource ? ' — liste : ' + esc(DATA.meta.redoublantSource) : '';
-if (R.matched === 0) {
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Redoublants</h2>' +
-'<button class="btn small ghost section-toggle" data-target="redoublants">Masquer</button></div>' +
-'<div id="redoublants-content"><p class="muted">' + R.requested +
-' identifiant(s) fourni(s), mais aucun ne figure dans ce fichier ' +
-'(la liste contient probablement des redoublants d\'autres parcours, ou des identifiants mal lus).</p></div></section>';
+  function redoublantsHtml() {
+    const R = DATA.redoublants;
+    if (!R) return '';
+    const src = DATA.meta.redoublantSource ? ' — liste : ' + esc(DATA.meta.redoublantSource) : '';
+    if (R.matched === 0) {
+      return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Redoublants</h2>' +
+        '<button class="btn small ghost section-toggle" data-target="redoublants">Masquer</button></div>' +
+        '<div id="redoublants-content"><p class="muted">' + R.requested +
+        ' identifiant(s) fourni(s), mais aucun ne figure dans ce fichier ' +
+        '(la liste contient probablement des redoublants d\'autres parcours, ou des identifiants mal lus).</p></div></section>';
     }
-const k = R.kpis;
-const rep = k.repartition || {};
-const pct = (n) => k.effectif ? (n / k.effectif * 100).toFixed(1).replace('.', ',') + ' %' : '—';
-const rows = R.ues.map((s, i) =>
-'<tr data-i="' + i + '">' +
-'<td class="mono">' + esc(s.code) + '</td>' +
-'<td>' + esc(s.name || '—') + '</td>' +
-'<td>' + s.effectif + '</td><td>' + s.acquis + '</td>' +
-'<td>' + fmt(s.mean) + '</td><td>' + fmt(s.median) + '</td>' +
-sigmaTd(s.std) +
-'<td>' + fmt(s.max, 3) + '</td><td>' + fmt(s.min, 3) + '</td>' +
-'</tr>'
+    const k = R.kpis;
+    const rep = k.repartition || {};
+    const pct = (n) => k.effectif ? (n / k.effectif * 100).toFixed(1).replace('.', ',') + ' %' : '—';
+    const rows = R.ues.map((s, i) =>
+      '<tr data-i="' + i + '">' +
+      '<td class="mono">' + esc(s.code) + '</td>' +
+      '<td>' + esc(s.name || '—') + '</td>' +
+      '<td>' + s.effectif + '</td><td>' + s.acquis + '</td>' +
+      '<td>' + fmt(s.mean) + '</td><td>' + fmt(s.median) + '</td>' +
+      sigmaTd(s.std) +
+      '<td>' + fmt(s.max, 3) + '</td><td>' + fmt(s.min, 3) + '</td>' +
+      '</tr>'
     ).join('');
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Redoublants — ' + R.matched + ' étudiant(s) du fichier sur ' + R.requested + ' identifiant(s) fournis' + src + '</h2>' +
-'<button class="btn small ghost section-toggle" data-target="redoublants">Masquer</button></div>' +
-'<div id="redoublants-content">' +
-'<div class="kpis-row">' + kpiCards([
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Redoublants — ' + R.matched + ' étudiant(s) du fichier sur ' + R.requested + ' identifiant(s) fournis' + src + '</h2>' +
+      '<button class="btn small ghost section-toggle" data-target="redoublants">Masquer</button></div>' +
+      '<div id="redoublants-content">' +
+      '<div class="kpis-row">' + kpiCards([
         ['Effectif', k.effectif, 'redoublants présents'],
         ['ADM', rep.ADM || 0, pct(rep.ADM || 0)],
         ['AJ', rep.AJ || 0, pct(rep.AJ || 0)],
@@ -1007,240 +1090,240 @@ return '<section class="section-collapsible"><div class="section-head"><h2 style
         ['Écart-type sem.', fmt(k.semNote.std)],
         ['Moyenne (admis)', fmt(k.semNoteAdmis.mean), 'n = ' + (k.semNoteAdmis.n || 0)]
       ]) + '</div>' +
-'<h3>Par matière</h3>' +
-'<div class="table-wrap"><table class="redou-table"><thead><tr>' +
-'<th>CODE</th><th>Matière</th>' +
-'<th data-numeric="1">Eff.</th><th data-numeric="1">Admis (≥10)</th>' +
-'<th data-numeric="1">Moy.</th><th data-numeric="1">Méd.</th>' +
-'<th data-numeric="1">σ</th><th data-numeric="1">Max</th><th data-numeric="1">Min</th>' +
-'</tr></thead><tbody>' + rows + '</tbody></table></div>' +
-'<p class="muted">Clic sur une ligne : détail de la matière (bascule « Redoublants »).</p>' +
-'</div>' +
-'</section>';
+      '<h3>Par matière</h3>' +
+      '<div class="table-wrap"><table class="redou-table"><thead><tr>' +
+      '<th>CODE</th><th>Matière</th>' +
+      '<th data-numeric="1">Eff.</th><th data-numeric="1">Admis (≥10)</th>' +
+      '<th data-numeric="1">Moy.</th><th data-numeric="1">Méd.</th>' +
+      '<th data-numeric="1">σ</th><th data-numeric="1">Max</th><th data-numeric="1">Min</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<p class="muted">Clic sur une ligne : détail de la matière (bascule « Redoublants »).</p>' +
+      '</div>' +
+      '</section>';
   }
 
-function absencesHtml() {
-const list = DATA.absences || [];
-const cnt = (v) => '<td' + (Number(v) === 1 ? ' style="color:#dc2626;font-weight:700"' : '') + '>' + v + '</td>';
-const rows = list.map((r) =>
-'<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
-'<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
-cnt(r.DIS) + cnt(r.ABJ) + cnt(r.ABI) + '</tr>'
+  function absencesHtml() {
+    const list = DATA.absences || [];
+    const cnt = (v) => '<td' + (Number(v) === 1 ? ' style="color:#dc2626;font-weight:700"' : '') + '>' + v + '</td>';
+    const rows = list.map((r) =>
+      '<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
+      '<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
+      cnt(r.DIS) + cnt(r.ABJ) + cnt(r.ABI) + '</tr>'
     ).join('');
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Défaillants au semestre avec absences (' + list.length + ') — liste jury</h2>' +
-'<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:absences">CSV</a>' +
-'<button class="btn small ghost section-toggle" data-target="absences">Masquer</button></div>' +
-'<div id="absences-content">' +
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Défaillants au semestre avec absences (' + list.length + ') — liste jury</h2>' +
+      '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:absences">CSV</a>' +
+      '<button class="btn small ghost section-toggle" data-target="absences">Masquer</button></div>' +
+      '<div id="absences-content">' +
       (list.length
-? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>DIS</th><th>ABJ</th><th>ABI</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-: '<p class="muted">Aucun étudiant.</p>') +
-'<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
-'</div>' +
-'</section>';
+        ? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>DIS</th><th>ABJ</th><th>ABI</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        : '<p class="muted">Aucun étudiant.</p>') +
+      '<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
+      '</div>' +
+      '</section>';
   }
 
-function borderlineHtml() {
-const list = DATA.borderline || [];
-const rows = list.map((r) =>
-'<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
-'<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
-'<td>' + fmt(r.note, 3) + '</td><td class="mono">' + esc(r.ueCode) + '</td><td>' + esc(r.ueName) + '</td></tr>'
+  function borderlineHtml() {
+    const list = DATA.borderline || [];
+    const rows = list.map((r) =>
+      '<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
+      '<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
+      '<td>' + fmt(r.note, 3) + '</td><td class="mono">' + esc(r.ueCode) + '</td><td>' + esc(r.ueName) + '</td></tr>'
     ).join('');
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Notes de matières entre 9,95 et 10 (' + list.length + ')</h2>' +
-'<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:borderline">CSV</a>' +
-'<button class="btn small ghost section-toggle" data-target="borderline">Masquer</button></div>' +
-'<div id="borderline-content">' +
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Notes de matières entre 9,95 et 10 (' + list.length + ')</h2>' +
+      '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:borderline">CSV</a>' +
+      '<button class="btn small ghost section-toggle" data-target="borderline">Masquer</button></div>' +
+      '<div id="borderline-content">' +
       (list.length
-? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Note</th><th>CODE UE</th><th>Matière</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-: '<p class="muted">Aucun étudiant.</p>') +
-'<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
-'</div>' +
-'</section>';
+        ? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Note</th><th>CODE UE</th><th>Matière</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        : '<p class="muted">Aucun étudiant.</p>') +
+      '<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
+      '</div>' +
+      '</section>';
   }
 
-function semBorderlineHtml() {
-const list = DATA.semBorderline || [];
-const rows = list.map((r) =>
-'<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
-'<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
-'<td>' + fmt(r.note, 3) + '</td><td>' + badge(r.resultat) + '</td></tr>'
+  function semBorderlineHtml() {
+    const list = DATA.semBorderline || [];
+    const rows = list.map((r) =>
+      '<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
+      '<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
+      '<td>' + fmt(r.note, 3) + '</td><td>' + badge(r.resultat) + '</td></tr>'
     ).join('');
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Notes de semestre entre 9,95 et 10 (' + list.length + ')</h2>' +
-'<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:sem_borderline">CSV</a>' +
-'<button class="btn small ghost section-toggle" data-target="sem-borderline">Masquer</button></div>' +
-'<div id="sem-borderline-content">' +
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Notes de semestre entre 9,95 et 10 (' + list.length + ')</h2>' +
+      '<a class="btn small" href="api/export.php?token=' + TOKEN + '&type=csv:sem_borderline">CSV</a>' +
+      '<button class="btn small ghost section-toggle" data-target="sem-borderline">Masquer</button></div>' +
+      '<div id="sem-borderline-content">' +
       (list.length
-? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Note sem.</th><th>Résultat</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-: '<p class="muted">Aucun étudiant.</p>') +
-'<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
-'</div>' +
-'</section>';
+        ? '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Note sem.</th><th>Résultat</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+        : '<p class="muted">Aucun étudiant.</p>') +
+      '<p class="muted">Clic sur une ligne : fiche de l\'étudiant.</p>' +
+      '</div>' +
+      '</section>';
   }
 
-function examAbsencesHtml() {
-const subjects = DATA.ues || [];
-if (!subjects.length) return '';
+  function examAbsencesHtml() {
+    const subjects = DATA.ues || [];
+    if (!subjects.length) return '';
 
-const rows = subjects.map((subj) => {
-const examMap = {};
+    const rows = subjects.map((subj) => {
+      const examMap = {};
       (subj.exams || []).forEach((ex, idx) => {
-const key = ex.name || ex.code || ('Épreuve ' + (idx + 1));
-if (!examMap[key]) examMap[key] = { display: ex.name || ex.code || ('Épreuve ' + (idx + 1)), DIS: 0, ABI: 0, ABJ: 0 };
+        const key = ex.name || ex.code || ('Épreuve ' + (idx + 1));
+        if (!examMap[key]) examMap[key] = { display: ex.name || ex.code || ('Épreuve ' + (idx + 1)), DIS: 0, ABI: 0, ABJ: 0 };
         Object.entries(ex.rawCounts || {}).forEach(([code, n]) => {
-const c = Number(n) || 0;
-if (code === 'DIS') examMap[key].DIS += c;
-else if (code === 'ABI') examMap[key].ABI += c;
-else if (code === 'ABJ') examMap[key].ABJ += c;
+          const c = Number(n) || 0;
+          if (code === 'DIS') examMap[key].DIS += c;
+          else if (code === 'ABI') examMap[key].ABI += c;
+          else if (code === 'ABJ') examMap[key].ABJ += c;
         });
       });
-const examBlocks = Object.values(examMap).map((c) => {
-const parts = [];
-if (c.DIS) parts.push('DIS ' + c.DIS);
-if (c.ABI) parts.push('ABI ' + c.ABI);
-if (c.ABJ) parts.push('ABJ ' + c.ABJ);
-const has = parts.length > 0;
-return '<div class="exam-abs-block"><div class="exam-abs-name">' + esc(c.display) + '</div>' +
-'<div class="' + (has ? 'exam-abs-yes' : 'exam-abs-no') + '">' + (has ? parts.join(' · ') : 'aucune absence') + '</div></div>';
+      const examBlocks = Object.values(examMap).map((c) => {
+        const parts = [];
+        if (c.DIS) parts.push('DIS ' + c.DIS);
+        if (c.ABI) parts.push('ABI ' + c.ABI);
+        if (c.ABJ) parts.push('ABJ ' + c.ABJ);
+        const has = parts.length > 0;
+        return '<div class="exam-abs-block"><div class="exam-abs-name">' + esc(c.display) + '</div>' +
+          '<div class="' + (has ? 'exam-abs-yes' : 'exam-abs-no') + '">' + (has ? parts.join(' · ') : 'aucune absence') + '</div></div>';
       }).join('');
-return '<tr><td>' + esc(subj.name || subj.code) + '</td>' +
-'<td class="exam-abs-cell">' + (examBlocks || '<span class="muted">Aucune épreuve</span>') + '</td></tr>';
+      return '<tr><td>' + esc(subj.name || subj.code) + '</td>' +
+        '<td class="exam-abs-cell">' + (examBlocks || '<span class="muted">Aucune épreuve</span>') + '</td></tr>';
     }).join('');
 
-return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Absences par épreuve (DIS / ABI / ABJ)</h2>' +
-'<button class="btn small ghost section-toggle" data-target="exam-absences">Masquer</button></div>' +
-'<div id="exam-absences-content">' +
-'<p class="muted">Une matière par ligne ; les épreuves sont listées en dessous. Rouge quand il y a des absences.</p>' +
-'<div class="table-wrap"><table id="examAbsTable"><thead><tr><th>Matière</th><th>Épreuves</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-'</div>' +
-'</section>';
+    return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Absences par épreuve (DIS / ABI / ABJ)</h2>' +
+      '<button class="btn small ghost section-toggle" data-target="exam-absences">Masquer</button></div>' +
+      '<div id="exam-absences-content">' +
+      '<p class="muted">Une matière par ligne ; les épreuves sont listées en dessous. Rouge quand il y a des absences.</p>' +
+      '<div class="table-wrap"><table id="examAbsTable"><thead><tr><th>Matière</th><th>Épreuves</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '</div>' +
+      '</section>';
   }
 
-function anomaliesHtml() {
-const A = DATA.anomalies || [];
-if (!A.length) return '';
-const labels = {
-ue_note_vide: 'Case(s) d\'épreuve(s) vide(s) — donnée manquante',
-ue_single_note: 'Une seule note notée (DEF + moyenne UE non calculée)',
-sem_def_incoherent: 'DEF en UE mais incohérent au semestre'
+  function anomaliesHtml() {
+    const A = DATA.anomalies || [];
+    if (!A.length) return '';
+    const labels = {
+      ue_note_vide: 'Case(s) d\'épreuve(s) vide(s) — donnée manquante',
+      ue_single_note: 'Une seule note notée (DEF + moyenne UE non calculée)',
+      sem_def_incoherent: 'DEF en UE mais incohérent au semestre'
     };
-const counts = { ue_note_vide: 0, ue_single_note: 0, sem_def_incoherent: 0 };
-A.forEach((a) => { if (counts[a.type] !== undefined) counts[a.type]++; });
+    const counts = { ue_note_vide: 0, ue_single_note: 0, sem_def_incoherent: 0 };
+    A.forEach((a) => { if (counts[a.type] !== undefined) counts[a.type]++; });
 
-const byStudent = {};
-for (const a of A) {
-if (!byStudent[a.id]) byStudent[a.id] = { id: a.id, nom: a.nom, prenom: a.prenom, issues: [] };
+    const byStudent = {};
+    for (const a of A) {
+      if (!byStudent[a.id]) byStudent[a.id] = { id: a.id, nom: a.nom, prenom: a.prenom, issues: [] };
       byStudent[a.id].issues.push(a);
     }
-const students = Object.values(byStudent);
+    const students = Object.values(byStudent);
 
-const rows = students.map((s) =>
-'<tr class="clickable student-row" data-id="' + esc(s.id) + '" data-nom="' + esc(s.nom) + '" data-prenom="' + esc(s.prenom) + '">' +
-'<td class="mono">' + esc(s.id) + '</td><td>' + esc(s.nom) + '</td><td>' + esc(s.prenom) + '</td>' +
-'<td>' + s.issues.map((a) =>
+    const rows = students.map((s) =>
+      '<tr class="clickable student-row" data-id="' + esc(s.id) + '" data-nom="' + esc(s.nom) + '" data-prenom="' + esc(s.prenom) + '">' +
+      '<td class="mono">' + esc(s.id) + '</td><td>' + esc(s.nom) + '</td><td>' + esc(s.prenom) + '</td>' +
+      '<td>' + s.issues.map((a) =>
         (a.ueName ? '<div>' + esc(a.ueName) + '</div>' : '') +
-'<div class="muted">' + esc(a.message) + '</div>'
+        '<div class="muted">' + esc(a.message) + '</div>'
       ).join('') + '</td></tr>'
     ).join('');
 
-return '<section class="anom-section section-collapsible"><div class="section-head"><h2 style="margin:0">Contrôles PV provisoire <span class="muted" style="font-weight:normal">(à masquer pour un PV définitif)</span></h2>' +
-'<button class="btn small ghost section-toggle" id="anomToggle" data-target="anomalies">Masquer</button></div>' +
-'<div id="anomalies-content">' +
-'<p class="muted">' +
-esc(labels.ue_note_vide) + ' : ' + (counts.ue_note_vide || 0) + ' · ' +
-esc(labels.ue_single_note) + ' : ' + (counts.ue_single_note || 0) + ' · ' +
-esc(labels.sem_def_incoherent) + ' : ' + (counts.sem_def_incoherent || 0) + '</p>' +
-'<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Problème(s)</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
-'</div>' +
-'</section>';
+    return '<section class="anom-section section-collapsible"><div class="section-head"><h2 style="margin:0">Contrôles PV provisoire <span class="muted" style="font-weight:normal">(à masquer pour un PV définitif)</span></h2>' +
+      '<button class="btn small ghost section-toggle" id="anomToggle" data-target="anomalies">Masquer</button></div>' +
+      '<div id="anomalies-content">' +
+      '<p class="muted">' +
+      esc(labels.ue_note_vide) + ' : ' + (counts.ue_note_vide || 0) + ' · ' +
+      esc(labels.ue_single_note) + ' : ' + (counts.ue_single_note || 0) + ' · ' +
+      esc(labels.sem_def_incoherent) + ' : ' + (counts.sem_def_incoherent || 0) + '</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>N°Etu</th><th>Nom</th><th>Prénom</th><th>Problème(s)</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '</div>' +
+      '</section>';
   }
 
-function bindStudentLinks() {
+  function bindStudentLinks() {
     document.querySelectorAll('.student-row').forEach((tr) => {
       tr.addEventListener('click', () => openStudent(tr.dataset.id, tr.dataset.nom, tr.dataset.prenom));
     });
   }
 
-function examSource(ue, R) {
-if (ueMode === 'red' && R && R.ues && R.ues[currentUe] && R.ues[currentUe].effectif > 0) {
-return { exams: R.ues[currentUe].exams || [], label: 'redoublants uniquement' };
+  function examSource(ue, R) {
+    if (ueMode === 'red' && R && R.ues && R.ues[currentUe] && R.ues[currentUe].effectif > 0) {
+      return { exams: R.ues[currentUe].exams || [], label: 'redoublants uniquement' };
     }
-if (ueMode === 'cur') {
-return { exams: ue.examsSessionCourante || [], label: 'session courante uniquement' };
+    if (ueMode === 'cur') {
+      return { exams: ue.examsSessionCourante || [], label: 'session courante uniquement' };
     }
-return { exams: ue.exams || [], label: 'toutes notes' };
+    return { exams: ue.exams || [], label: 'toutes notes' };
   }
 
-function drawExams(ue) {
-const src = examSource(ue, DATA.redoublants);
-const cap = document.getElementById('examsCaption');
-if (cap) cap.textContent = ' — ' + src.label;
-const grid = document.getElementById('examsGrid');
-if (!grid) return;
+  function drawExams(ue) {
+    const src = examSource(ue, DATA.redoublants);
+    const cap = document.getElementById('examsCaption');
+    if (cap) cap.textContent = ' — ' + src.label;
+    const grid = document.getElementById('examsGrid');
+    if (!grid) return;
     grid.innerHTML = src.exams.map((ex) =>
-'<div class="exam-card">' +
-'<div class="code">' + esc(ex.code || '—') + '</div>' +
-'<div class="name">' + esc(ex.name || 'Épreuve') + '</div>' +
-'<div class="row"><span>n = <b>' + ((ex.stats && ex.stats.n) || 0) + '</b></span><span>moy. <b>' + fmt(ex.stats ? ex.stats.mean : null) + '</b></span></div>' +
-'<div class="exam-mini"><canvas></canvas></div>' +
+      '<div class="exam-card">' +
+      '<div class="code">' + esc(ex.code || '—') + '</div>' +
+      '<div class="name">' + esc(ex.name || 'Épreuve') + '</div>' +
+      '<div class="row"><span>n = <b>' + ((ex.stats && ex.stats.n) || 0) + '</b></span><span>moy. <b>' + fmt(ex.stats ? ex.stats.mean : null) + '</b></span></div>' +
+      '<div class="exam-mini"><canvas></canvas></div>' +
       (ex.rawCounts && Object.keys(ex.rawCounts).length
-? '<div class="muted raws">' + Object.entries(ex.rawCounts).map(([k, v]) => esc(k) + ' × ' + v).join(' · ') + '</div>'
-: '') +
-'</div>'
+        ? '<div class="muted raws">' + Object.entries(ex.rawCounts).map(([k, v]) => esc(k) + ' × ' + v).join(' · ') + '</div>'
+        : '') +
+      '</div>'
     ).join('');
     grid.querySelectorAll('.exam-card canvas').forEach((cv, k) => {
-hist(cv, (src.exams[k] && src.exams[k].hist) || { labels: [], counts: [] },
+      hist(cv, (src.exams[k] && src.exams[k].hist) || { labels: [], counts: [] },
         { lines: vlinesFor(src.exams[k] ? src.exams[k].stats : null), color: 'rgba(22,163,74,0.45)' });
     });
   }
 
-function renderUeDetail(i) {
-destroyAllCharts();
+  function renderUeDetail(i) {
+    destroyAllCharts();
     currentUe = i;
-const ue = DATA.ues[i];
-const R = DATA.redoublants;
-const red = (R && R.ues && R.ues[i]) ? R.ues[i] : null;
-if (ueMode === 'red' && !(red && red.effectif > 0)) ueMode = 'all';
+    const ue = DATA.ues[i];
+    const R = DATA.redoublants;
+    const red = (R && R.ues && R.ues[i]) ? R.ues[i] : null;
+    if (ueMode === 'red' && !(red && red.effectif > 0)) ueMode = 'all';
 
-const main = document.getElementById('main');
+    const main = document.getElementById('main');
     main.innerHTML =
-'<a class="back" href="#" id="backOv">← Retour aux matières</a>' +
-'<section>' +
-'<h2><span class="mono">' + esc(ue.code) + '</span> — ' + esc(ue.name || 'Matière') + '</h2>' +
-'<div class="toggle"><button id="ueAll" class="' + (ueMode === 'all' ? 'active' : '') + '">Toutes notes</button>' +
-'<button id="ueCur" class="' + (ueMode === 'cur' ? 'active' : '') + '">Session courante uniquement</button>' +
+      '<a class="back" href="#" id="backOv">← Retour aux matières</a>' +
+      '<section>' +
+      '<h2><span class="mono">' + esc(ue.code) + '</span> — ' + esc(ue.name || 'Matière') + '</h2>' +
+      '<div class="toggle"><button id="ueAll" class="' + (ueMode === 'all' ? 'active' : '') + '">Toutes notes</button>' +
+      '<button id="ueCur" class="' + (ueMode === 'cur' ? 'active' : '') + '">Session courante uniquement</button>' +
       (red && red.effectif > 0
-? '<button id="ueRed" class="' + (ueMode === 'red' ? 'active' : '') + '">Redoublants (' + red.effectif + ')</button>'
-: '') +
-'</div>' +
-'<div class="cards" id="ueKpis"></div>' +
-'<div class="chart-grid" style="margin-top:16px">' +
-'<div class="chart-box"><canvas id="ueCanvas"></canvas></div>' +
-'<div class="chart-box">' +
-'<canvas id="ueResCanvas"></canvas>' +
-'<div id="ueResNote" class="muted hidden">Répartition par mention non calculée pour le sous-groupe redoublants.</div>' +
-'</div>' +
-'</div>' +
-'<h3>Épreuves <span class="muted" id="examsCaption"></span></h3>' +
-'<div class="exams-grid" id="examsGrid"></div>' +
-'</section>';
+        ? '<button id="ueRed" class="' + (ueMode === 'red' ? 'active' : '') + '">Redoublants (' + red.effectif + ')</button>'
+        : '') +
+      '</div>' +
+      '<div class="cards" id="ueKpis"></div>' +
+      '<div class="chart-grid" style="margin-top:16px">' +
+      '<div class="chart-box"><canvas id="ueCanvas"></canvas></div>' +
+      '<div class="chart-box">' +
+      '<canvas id="ueResCanvas"></canvas>' +
+      '<div id="ueResNote" class="muted hidden">Répartition par mention non calculée pour le sous-groupe redoublants.</div>' +
+      '</div>' +
+      '</div>' +
+      '<h3>Épreuves <span class="muted" id="examsCaption"></span></h3>' +
+      '<div class="exams-grid" id="examsGrid"></div>' +
+      '</section>';
 
     document.getElementById('backOv').addEventListener('click', (e) => { e.preventDefault(); renderOverview(); });
     document.getElementById('ueAll').addEventListener('click', () => { ueMode = 'all'; updateUeParts(); });
     document.getElementById('ueCur').addEventListener('click', () => { ueMode = 'cur'; updateUeParts(); });
-const redBtn = document.getElementById('ueRed');
-if (redBtn) redBtn.addEventListener('click', () => { ueMode = 'red'; updateUeParts(); });
+    const redBtn = document.getElementById('ueRed');
+    if (redBtn) redBtn.addEventListener('click', () => { ueMode = 'red'; updateUeParts(); });
 
-updateUeParts();
+    updateUeParts();
   }
 
-function updateUeParts() {
-const ue = DATA.ues[currentUe];
-const R = DATA.redoublants;
-const red = (R && R.ues && R.ues[currentUe]) ? R.ues[currentUe] : null;
-const isRed = ueMode === 'red' && red && red.effectif > 0;
+  function updateUeParts() {
+    const ue = DATA.ues[currentUe];
+    const R = DATA.redoublants;
+    const red = (R && R.ues && R.ues[currentUe]) ? R.ues[currentUe] : null;
+    const isRed = ueMode === 'red' && red && red.effectif > 0;
 
-let s, d, sub;
-if (isRed) {
+    let s, d, sub;
+    if (isRed) {
       s = red;
       d = red.hist;
       sub = 'redoublants uniquement (n = ' + s.effectif + ')';
@@ -1254,8 +1337,8 @@ if (isRed) {
       sub = 'toutes notes';
     }
 
-const stdCls = (s.std !== null && s.std !== undefined)
-? 'sigma-cell ' + sigmaCls(s.std) : 'sigma-cell';
+    const stdCls = (s.std !== null && s.std !== undefined)
+      ? 'sigma-cell ' + sigmaCls(s.std) : 'sigma-cell';
     document.getElementById('ueKpis').innerHTML = kpiCards([
       ['Effectif', s.effectif, sub],
       ['Admis (note ≥ 10)', s.acquis, s.effectif ? (s.acquis / s.effectif * 100).toFixed(1).replace('.', ',') + ' %' : ''],
@@ -1268,248 +1351,248 @@ const stdCls = (s.std !== null && s.std !== undefined)
     ]);
     document.getElementById('ueAll').classList.toggle('active', ueMode === 'all');
     document.getElementById('ueCur').classList.toggle('active', ueMode === 'cur');
-const redBtn = document.getElementById('ueRed');
-if (redBtn) redBtn.classList.toggle('active', isRed);
+    const redBtn = document.getElementById('ueRed');
+    if (redBtn) redBtn.classList.toggle('active', isRed);
 
-hist(document.getElementById('ueCanvas'), d, { lines: vlinesFor(s) });
+    hist(document.getElementById('ueCanvas'), d, { lines: vlinesFor(s) });
 
-const cv = document.getElementById('ueResCanvas');
-const note = document.getElementById('ueResNote');
-if (cv.__chart) {
-const idx = charts.indexOf(cv.__chart);
-if (idx !== -1) charts.splice(idx, 1);
+    const cv = document.getElementById('ueResCanvas');
+    const note = document.getElementById('ueResNote');
+    if (cv.__chart) {
+      const idx = charts.indexOf(cv.__chart);
+      if (idx !== -1) charts.splice(idx, 1);
       cv.__chart.destroy();
     }
-if (isRed) {
+    if (isRed) {
       cv.classList.add('hidden');
       note.classList.remove('hidden');
     } else {
       cv.classList.remove('hidden');
       note.classList.add('hidden');
-const rp = ue.repartition || {};
-const order = ['ACQ', 'NACQ', 'DEF', 'ABJ', 'ABI', 'DIS'];
-const keys = order.filter((k) => rp[k] > 0);
-const colors = { ACQ: '#16a34a', NACQ: '#d97706', DEF: '#dc2626', ABJ: '#2563eb', ABI: '#7c3aed', DIS: '#991b1b' };
+      const rp = ue.repartition || {};
+      const order = ['ACQ', 'NACQ', 'DEF', 'ABJ', 'ABI', 'DIS'];
+      const keys = order.filter((k) => rp[k] > 0);
+      const colors = { ACQ: '#16a34a', NACQ: '#d97706', DEF: '#dc2626', ABJ: '#2563eb', ABI: '#7c3aed', DIS: '#991b1b' };
       cv.__chart = new Chart(cv, {
-type: 'bar',
-data: {
-labels: keys,
-datasets: [{ data: keys.map((k) => rp[k]), backgroundColor: keys.map((k) => colors[k] || '#64748b'), borderWidth: 0, barPercentage: 0.8 }]
+        type: 'bar',
+        data: {
+          labels: keys,
+          datasets: [{ data: keys.map((k) => rp[k]), backgroundColor: keys.map((k) => colors[k] || '#64748b'), borderWidth: 0, barPercentage: 0.8 }]
         },
-options: {
-indexAxis: 'y',
-responsive: true,
-maintainAspectRatio: false,
-scales: { x: { beginAtZero: true, ticks: { precision: 0 } } },
-plugins: {
-legend: { display: false },
-title: { display: true, text: 'Résultats par mention', font: { size: 13 } },
-tooltip: { callbacks: { label: (item) => item.raw + ' étudiant(s)' } }
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { beginAtZero: true, ticks: { precision: 0 } } },
+          plugins: {
+            legend: { display: false },
+            title: { display: true, text: 'Résultats par mention', font: { size: 13 } },
+            tooltip: { callbacks: { label: (item) => item.raw + ' étudiant(s)' } }
           }
         }
       });
       charts.push(cv.__chart);
     }
 
-drawExams(ue);
+    drawExams(ue);
   }
 
-function problemUeCodes(studentId) {
-const codes = new Set();
-for (const a of (DATA.anomalies || [])) {
-if (a.id === studentId && a.ueCode) codes.add(a.ueCode);
+  function problemUeCodes(studentId) {
+    const codes = new Set();
+    for (const a of (DATA.anomalies || [])) {
+      if (a.id === studentId && a.ueCode) codes.add(a.ueCode);
     }
-return codes;
+    return codes;
   }
 
-function openStudent(id, nom, prenom) {
-try {
-openStudentInner(id, nom, prenom);
+  function openStudent(id, nom, prenom) {
+    try {
+      openStudentInner(id, nom, prenom);
     } catch (err) {
-alert('Erreur lors de l\'ouverture de la fiche : ' + (err && err.message ? err.message : String(err)) +
-'\n\nDétail : ' + (err && err.stack ? String(err.stack).split('\n').slice(0, 3).join(' | ') : ''));
-throw err;
+      alert('Erreur lors de l\'ouverture de la fiche : ' + (err && err.message ? err.message : String(err)) +
+        '\n\nDétail : ' + (err && err.stack ? String(err.stack).split('\n').slice(0, 3).join(' | ') : ''));
+      throw err;
     }
   }
 
-function openStudentInner(id, nom, prenom) {
-const students = DATA.students || [];
-const s = students.find((x) => x.id === id) ||
+  function openStudentInner(id, nom, prenom) {
+    const students = DATA.students || [];
+    const s = students.find((x) => x.id === id) ||
       students.find((x) => x.nom === nom && x.prenom === prenom);
-if (!s) { alert('Étudiant introuvable dans les données de l\'analyse.'); return; }
+    if (!s) { alert('Étudiant introuvable dans les données de l\'analyse.'); return; }
 
-const sem = s.sem || {};
-const info = Object.keys(s.info || {}).map((k) =>
-'<span>' + esc(k) + ' : <b>' + esc(s.info[k] || '—') + '</b></span>').join('');
+    const sem = s.sem || {};
+    const info = Object.keys(s.info || {}).map((k) =>
+      '<span>' + esc(k) + ' : <b>' + esc(s.info[k] || '—') + '</b></span>').join('');
 
-const bad = problemUeCodes(s.id);
-const sIdx = DATA.students.indexOf(s);
-let rc = recalculAt(sIdx);
-let rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
-if (notesMode === 'recalc' && rcUes.length !== DATA.ues.length) {
+    const bad = problemUeCodes(s.id);
+    const sIdx = DATA.students.indexOf(s);
+    let rc = recalculAt(sIdx);
+    let rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
+    if (notesMode === 'recalc' && rcUes.length !== DATA.ues.length) {
       console.warn('recalculs désynchronisé pour l\'étudiant', s.id,
-'— ues:', DATA.ues.length, 'rcUes:', rcUes.length,
-'— recalculs.length:', (DATA.recalculs || []).length,
-'— students.length:', DATA.students.length);
-if (rcUes.length === 0) {
+        '— ues:', DATA.ues.length, 'rcUes:', rcUes.length,
+        '— recalculs.length:', (DATA.recalculs || []).length,
+        '— students.length:', DATA.students.length);
+      if (rcUes.length === 0) {
         rcUes = DATA.ues.map(() => null);
       }
     }
 
-const ueRows = DATA.ues.map((ue, i) => {
-const u = (s.ues || [])[i];
-if (!u) return '';
-const isBad = bad.has(ue.code);
-const prev = u.sessionPrecedente ? ' <span class="badge b-PREV">session préc.</span>' : '';
-const note = u.note !== null && u.note !== undefined ? fmt(u.note, 3) : badge(u.noteRaw);
-const name = (ue.name && ue.name.trim() !== '' && ue.name !== ue.code) ? ue.name : ue.code;
-const codeLine = (name !== ue.code) ? '<br><span class="muted mono">' + esc(ue.code) + '</span>' : '';
-const exams = (u.exams || []).map((ex) => {
-const v = examValue(ex);
-return '<span title="' + esc(ex.code) + '">' + esc(ex.name || ex.code || 'Épreuve') + ' : ' + v + '</span>';
+    const ueRows = DATA.ues.map((ue, i) => {
+      const u = (s.ues || [])[i];
+      if (!u) return '';
+      const isBad = bad.has(ue.code);
+      const prev = u.sessionPrecedente ? ' <span class="badge b-PREV">session préc.</span>' : '';
+      const note = u.note !== null && u.note !== undefined ? fmt(u.note, 3) : badge(u.noteRaw);
+      const name = (ue.name && ue.name.trim() !== '' && ue.name !== ue.code) ? ue.name : ue.code;
+      const codeLine = (name !== ue.code) ? '<br><span class="muted mono">' + esc(ue.code) + '</span>' : '';
+      const exams = (u.exams || []).map((ex) => {
+        const v = examValue(ex);
+        return '<span title="' + esc(ex.code) + '">' + esc(ex.name || ex.code || 'Épreuve') + ' : ' + v + '</span>';
       }).join('<br>');
 
-let rcNoteCell = '<td class="muted">—</td>';
-let rcStatutCell = '<td class="muted">—</td>';
-const r = (notesMode === 'recalc') ? rcUes[i] : null;
-if (r) {
-const moyNum = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
-const moyPvNum = (u.note !== null && u.note !== undefined) ? Number(u.note) : null;
-const bothKnown = moyPvNum !== null && moyNum !== null && !isNaN(moyPvNum) && !isNaN(moyNum);
-const moyChanged = bothKnown ? Math.abs(moyPvNum - moyNum) > 0.0005 : false;
-const moy = (r.moyenne !== null && r.moyenne !== undefined) ? fmt(r.moyenne, 3) : (r.statut ? badge(r.statut) : '—');
-const moyPv = (u.note !== null && u.note !== undefined) ? fmt(u.note, 3)
-: (u.noteRaw ? String(u.noteRaw) : '—');
-const moyCls = bothKnown ? (moyChanged ? 'recalc-diff' : 'recalc-same') : '';
+      let rcNoteCell = '<td class="muted">—</td>';
+      let rcStatutCell = '<td class="muted">—</td>';
+      const r = (notesMode === 'recalc') ? rcUes[i] : null;
+      if (r) {
+        const moyNum = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
+        const moyPvNum = (u.note !== null && u.note !== undefined) ? Number(u.note) : null;
+        const bothKnown = moyPvNum !== null && moyNum !== null && !isNaN(moyPvNum) && !isNaN(moyNum);
+        const moyChanged = bothKnown ? Math.abs(moyPvNum - moyNum) > 0.0005 : false;
+        const moy = (r.moyenne !== null && r.moyenne !== undefined) ? fmt(r.moyenne, 3) : (r.statut ? badge(r.statut) : '—');
+        const moyPv = (u.note !== null && u.note !== undefined) ? fmt(u.note, 3)
+          : (u.noteRaw ? String(u.noteRaw) : '—');
+        const moyCls = bothKnown ? (moyChanged ? 'recalc-diff' : 'recalc-same') : '';
         rcNoteCell = '<td class="' + moyCls + '" title="Note UE dans le PV : ' + esc(moyPv) + '">' + moy + '</td>';
-let stat = r.statut ? badge(r.statut) : '—';
-if (r.juryDecision) stat += ' ' + badge(r.juryDecision);
-if (r.defaut) stat += ' <span class="muted" title="UE en défaut par règle">défaut</span>';
-const exDetail = (r.examens || []).filter(Boolean).map((ex) => {
-const coefTxt = (ex.coef_mcc !== null && ex.coef_mcc !== undefined)
-? ' (' + esc(ex.type || '?') + '/' + fmt(ex.coef_mcc, 2).replace(/,00$/, '') + ')'
-: '';
-const val = (ex.note_recalc !== null && ex.note_recalc !== undefined)
-? fmt(ex.note_recalc, 3)
-: badge(ex.statut_pv);
-const pvSame = (ex.note_pv !== null && ex.note_pv !== undefined) &&
+        let stat = r.statut ? badge(r.statut) : '—';
+        if (r.juryDecision) stat += ' ' + badge(r.juryDecision);
+        if (r.defaut) stat += ' <span class="muted" title="UE en défaut par règle">défaut</span>';
+        const exDetail = (r.examens || []).filter(Boolean).map((ex) => {
+          const coefTxt = (ex.coef_mcc !== null && ex.coef_mcc !== undefined)
+            ? ' (' + esc(ex.type || '?') + '/' + fmt(ex.coef_mcc, 2).replace(/,00$/, '') + ')'
+            : '';
+          const val = (ex.note_recalc !== null && ex.note_recalc !== undefined)
+            ? fmt(ex.note_recalc, 3)
+            : badge(ex.statut_pv);
+          const pvSame = (ex.note_pv !== null && ex.note_pv !== undefined) &&
             (ex.note_recalc !== null && ex.note_recalc !== undefined) &&
             Math.abs(Number(ex.note_pv) - Number(ex.note_recalc)) <= 0.0005;
-const changed = !pvSame && ex.traitement && ex.traitement !== 'note';
-return '<span' + (changed ? ' class="exam-changed"' : '') +
-' title="' + esc(traitLabel(ex.traitement)) +
-  (ex.appariement_statut === 'suggere' ? ' — appariement suggéré, à valider' :
-   ex.appariement_statut === 'valide' ? ' — appariement validé' : '') + '">' +
-esc(ex.libelle || '?') + coefTxt + ' : ' + val +
-'</span>';
+          const changed = !pvSame && ex.traitement && ex.traitement !== 'note';
+          return '<span' + (changed ? ' class="exam-changed"' : '') +
+            ' title="' + esc(traitLabel(ex.traitement)) +
+            (ex.appariement_statut === 'suggere' ? ' — appariement suggéré, à valider' :
+              ex.appariement_statut === 'valide' ? ' — appariement validé' : '') + '">' +
+            esc(ex.libelle || '?') + coefTxt + ' : ' + val +
+            '</span>';
         }).join('<br>');
         rcStatutCell = '<td class="exams-cell">' + stat +
           (exDetail ? '<br>' + exDetail : '') + '</td>';
       }
 
-return '<tr' + (isBad ? ' class="ue-problem"' : '') + '>' +
-'<td>' + esc(name) + prev + codeLine + '</td>' +
-'<td>' + note + '</td>' +
-'<td>' + badge(u.resultat) + '</td>' +
+      return '<tr' + (isBad ? ' class="ue-problem"' : '') + '>' +
+        '<td>' + esc(name) + prev + codeLine + '</td>' +
+        '<td>' + note + '</td>' +
+        '<td>' + badge(u.resultat) + '</td>' +
         rcNoteCell +
         rcStatutCell +
-'<td>' + (u.credits !== null && u.credits !== undefined ? fmt(u.credits) : '—') + '</td>' +
-'<td>' + (u.anSession ? esc(u.anSession) : '—') + '</td>' +
-'<td class="exams-cell">' + (exams || '<span class="muted">—</span>') + '</td>' +
-'</tr>';
+        '<td>' + (u.credits !== null && u.credits !== undefined ? fmt(u.credits) : '—') + '</td>' +
+        '<td>' + (u.anSession ? esc(u.anSession) : '—') + '</td>' +
+        '<td class="exams-cell">' + (exams || '<span class="muted">—</span>') + '</td>' +
+        '</tr>';
     }).join('');
 
-let rcBanner = '';
-if (rc && notesMode === 'recalc') {
-let nbModif = 0, nbSugg = 0;
-const jury = [];
-const warns = [];
-for (let k = 0; k < rcUes.length; k++) {
-const r = rcUes[k];
-if (!r) continue;
-const uK = (s.ues || [])[k] || {};
-const moyPvN = (uK.note !== null && uK.note !== undefined) ? Number(uK.note) : null;
-const moyRN = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
-const moyChg = (moyPvN !== null && moyRN !== null && !isNaN(moyPvN) && !isNaN(moyRN))
-? Math.abs(moyPvN - moyRN) > 0.0005 : false;
-const statChg = r.statut && sem.resultat && String(r.statut).toUpperCase() !== String(sem.resultat).toUpperCase();
-if (moyChg || statChg || r.defaut) nbModif++;
-if (r.juryDecision) jury.push('<span class="badge b-JURY_VALIDE">' + esc(r.juryDecision) + '</span>');
-for (const ex of (r.examens || [])) {
-if (ex && ex.appariement_statut === 'suggere') nbSugg++;
+    let rcBanner = '';
+    if (rc && notesMode === 'recalc') {
+      let nbModif = 0, nbSugg = 0;
+      const jury = [];
+      const warns = [];
+      for (let k = 0; k < rcUes.length; k++) {
+        const r = rcUes[k];
+        if (!r) continue;
+        const uK = (s.ues || [])[k] || {};
+        const moyPvN = (uK.note !== null && uK.note !== undefined) ? Number(uK.note) : null;
+        const moyRN = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
+        const moyChg = (moyPvN !== null && moyRN !== null && !isNaN(moyPvN) && !isNaN(moyRN))
+          ? Math.abs(moyPvN - moyRN) > 0.0005 : false;
+        const statChg = r.statut && sem.resultat && String(r.statut).toUpperCase() !== String(sem.resultat).toUpperCase();
+        if (moyChg || statChg || r.defaut) nbModif++;
+        if (r.juryDecision) jury.push('<span class="badge b-JURY_VALIDE">' + esc(r.juryDecision) + '</span>');
+        for (const ex of (r.examens || [])) {
+          if (ex && ex.appariement_statut === 'suggere') nbSugg++;
         }
-for (const w of (r.avertissements || [])) warns.push(esc(w));
+        for (const w of (r.avertissements || [])) warns.push(esc(w));
       }
       rcBanner = '<div class="warn" style="border-radius:10px;margin:8px 0">' +
-'<b>Recalcul MCC</b> — ' + nbModif + ' UE affectée(s) par les règles ABI/ABJ/DIS · ' +
+        '<b>Recalcul MCC</b> — ' + nbModif + ' UE affectée(s) par les règles ABI/ABJ/DIS · ' +
         nbSugg + ' épreuve(s) appairée(s) automatiquement (suggestion à valider par le jury)' +
         (jury.length ? '<br>Décisions jury : ' + jury.join(' ') : '') +
         (warns.length ? '<br><span class="muted">Avertissements : ' + warns.join(' · ') + '</span>' : '') +
-'</div>';
+        '</div>';
     }
 
-const showRc = !!(rc) && notesMode === 'recalc';
-const rcHeader = showRc
-? '<th title="Moyenne recalculée (infobulle : moyenne PV)">Moy. recalc.</th><th>Statut / épreuves recalc.</th>'
-: '<th style="display:none"></th><th style="display:none"></th>';
+    const showRc = !!(rc) && notesMode === 'recalc';
+    const rcHeader = showRc
+      ? '<th title="Moyenne recalculée (infobulle : moyenne PV)">Moy. recalc.</th><th>Statut / épreuves recalc.</th>'
+      : '<th style="display:none"></th><th style="display:none"></th>';
 
     document.getElementById('modalContent').innerHTML =
-'<h2>' + esc(s.prenom) + ' ' + esc(s.nom) + ' ' + badge(sem.resultat) +
+      '<h2>' + esc(s.prenom) + ' ' + esc(s.nom) + ' ' + badge(sem.resultat) +
       (s.isRedoublant ? ' <span class="badge b-RED">Redoublant</span>' : '') + '</h2>' +
-'<div class="student-info">' +
-'<span>N°Etu : <b class="mono">' + esc(s.id) + '</b></span>' +
+      '<div class="student-info">' +
+      '<span>N°Etu : <b class="mono">' + esc(s.id) + '</b></span>' +
       info +
-'<span>Note sem. : <b>' + fmt(sem.note, 3) + '</b></span>' +
+      '<span>Note sem. : <b>' + fmt(sem.note, 3) + '</b></span>' +
       (sem.ptjury !== null && sem.ptjury !== undefined ? '<span>PtJury/20 : <b>' + fmt(sem.ptjury) + '</b></span>' : '') +
       (sem.credits !== null && sem.credits !== undefined ? '<span>Crédits : <b>' + fmt(sem.credits) + '</b></span>' : '') +
-'</div>' +
+      '</div>' +
       rcBanner +
-'<div class="toggle" id="studentNotesToggle">' + notesToggleHtml() + '</div>' +
-'<table class="student-table"><thead><tr><th>Matière</th><th>Note (PV)</th><th>Résultat</th>' +
+      '<div class="toggle" id="studentNotesToggle">' + notesToggleHtml() + '</div>' +
+      '<table class="student-table"><thead><tr><th>Matière</th><th>Note (PV)</th><th>Résultat</th>' +
       rcHeader + '<th>Crédits</th><th>An/Session</th><th>Épreuves</th></tr></thead><tbody>' + ueRows + '</tbody></table>' +
-'<p class="muted">Les éléments marqués « session préc. » ont été obtenus à une session antérieure ' +
-'(colonne An/Session remplie ou note/résultat souligné) — cf. la légende du fichier.</p>';
+      '<p class="muted">Les éléments marqués « session préc. » ont été obtenus à une session antérieure ' +
+      '(colonne An/Session remplie ou note/résultat souligné) — cf. la légende du fichier.</p>';
     document.getElementById('modal').classList.remove('hidden');
 
-initNotesToggle(() => openStudent(id, nom, prenom));
+    initNotesToggle(() => openStudent(id, nom, prenom));
   }
 
-function initSearch() {
-const input = document.getElementById('studentSearch');
-const box = document.getElementById('searchResults');
-if (!input || !box) return;
+  function initSearch() {
+    const input = document.getElementById('studentSearch');
+    const box = document.getElementById('searchResults');
+    if (!input || !box) return;
 
-const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-function close() {
+    function close() {
       box.classList.add('hidden');
       box.innerHTML = '';
     }
 
-function render() {
-if (!DATA) return;
-const q = norm(input.value.trim());
-if (!q) { close(); return; }
-const students = DATA.students || [];
-const matches = [];
-for (const s of students) {
-if (norm(s.nom).includes(q) || norm(s.prenom).includes(q) || norm(s.id).includes(q)) {
+    function render() {
+      if (!DATA) return;
+      const q = norm(input.value.trim());
+      if (!q) { close(); return; }
+      const students = DATA.students || [];
+      const matches = [];
+      for (const s of students) {
+        if (norm(s.nom).includes(q) || norm(s.prenom).includes(q) || norm(s.id).includes(q)) {
           matches.push(s);
-if (matches.length >= 20) break;
+          if (matches.length >= 20) break;
         }
       }
-if (!matches.length) {
+      if (!matches.length) {
         box.innerHTML = '<div class="empty">Aucun étudiant trouvé.</div>';
       } else {
         box.innerHTML = matches.map((s, i) =>
-'<div class="item" data-i="' + i + '"><span>' + esc(s.prenom) + ' ' + esc(s.nom) + '</span><span class="id">' + esc(s.id) + '</span></div>'
+          '<div class="item" data-i="' + i + '"><span>' + esc(s.prenom) + ' ' + esc(s.nom) + '</span><span class="id">' + esc(s.id) + '</span></div>'
         ).join('');
         box.querySelectorAll('.item').forEach((el) => {
           el.addEventListener('click', () => {
-const s = matches[Number(el.dataset.i)];
-openStudent(s.id, s.nom, s.prenom);
+            const s = matches[Number(el.dataset.i)];
+            openStudent(s.id, s.nom, s.prenom);
             input.value = '';
-close();
+            close();
           });
         });
       }
@@ -1518,166 +1601,166 @@ close();
 
     input.addEventListener('input', render);
     input.addEventListener('keydown', (e) => {
-if (e.key === 'Escape') close();
-if (e.key === 'Enter') {
-const first = box.querySelector('.item');
-if (first) first.click();
+      if (e.key === 'Escape') close();
+      if (e.key === 'Enter') {
+        const first = box.querySelector('.item');
+        if (first) first.click();
       }
     });
     document.addEventListener('click', (e) => {
-if (!e.target.closest('.search')) close();
+      if (!e.target.closest('.search')) close();
     });
   }
 
-function initThresholds() {
-const btn = document.getElementById('thresholdBtn');
-const modal = document.getElementById('thresholdModal');
-if (!btn || !modal) return;
-const fLow = document.getElementById('thAcqLow');
-const fHigh = document.getElementById('thAcqHigh');
-const fSigma = document.getElementById('thSigma');
+  function initThresholds() {
+    const btn = document.getElementById('thresholdBtn');
+    const modal = document.getElementById('thresholdModal');
+    if (!btn || !modal) return;
+    const fLow = document.getElementById('thAcqLow');
+    const fHigh = document.getElementById('thAcqHigh');
+    const fSigma = document.getElementById('thSigma');
 
-function fill() {
-fLow.value = THRESH.acqLow;
-fHigh.value = THRESH.acqHigh;
-fSigma.value = THRESH.sigma;
+    function fill() {
+      fLow.value = THRESH.acqLow;
+      fHigh.value = THRESH.acqHigh;
+      fSigma.value = THRESH.sigma;
     }
 
-btn.addEventListener('click', () => { fill(); modal.classList.remove('hidden'); });
-document.getElementById('thresholdClose').addEventListener('click', () => modal.classList.add('hidden'));
-modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
+    btn.addEventListener('click', () => { fill(); modal.classList.remove('hidden'); });
+    document.getElementById('thresholdClose').addEventListener('click', () => modal.classList.add('hidden'));
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
 
-document.getElementById('thApply').addEventListener('click', () => {
-const a = parseFloat(fLow.value), b = parseFloat(fHigh.value), s = parseFloat(fSigma.value);
-if (!isNaN(a) && a >= 0 && a <= 100) THRESH.acqLow = a;
-if (!isNaN(b) && b >= 0 && b <= 100) THRESH.acqHigh = b;
-if (!isNaN(s) && s >= 0) THRESH.sigma = s;
-try { sessionStorage.setItem('apoThresh', JSON.stringify(THRESH)); } catch (e) { /* ignoré */ }
-recolor();
-modal.classList.add('hidden');
+    document.getElementById('thApply').addEventListener('click', () => {
+      const a = parseFloat(fLow.value), b = parseFloat(fHigh.value), s = parseFloat(fSigma.value);
+      if (!isNaN(a) && a >= 0 && a <= 100) THRESH.acqLow = a;
+      if (!isNaN(b) && b >= 0 && b <= 100) THRESH.acqHigh = b;
+      if (!isNaN(s) && s >= 0) THRESH.sigma = s;
+      try { sessionStorage.setItem('apoThresh', JSON.stringify(THRESH)); } catch (e) { /* ignoré */ }
+      recolor();
+      modal.classList.add('hidden');
     });
 
-document.getElementById('thReset').addEventListener('click', () => {
-THRESH = { acqLow: 40, acqHigh: 80, sigma: 3 };
-fill();
+    document.getElementById('thReset').addEventListener('click', () => {
+      THRESH = { acqLow: 40, acqHigh: 80, sigma: 3 };
+      fill();
     });
   }
 
-function exportReferentiel() {
-if (!hasRecalcul()) {
-alert('Aucun recalcul disponible : impossible d\'exporter un référentiel.');
-return;
-}
+  function exportReferentiel() {
+    if (!hasRecalcul()) {
+      alert('Aucun recalcul disponible : impossible d\'exporter un référentiel.');
+      return;
+    }
 
-const referentiel = {
-version: 2,
-cohorte: {
-parcours: DATA.meta.fileNameParsed?.parcours || 'INCONNU',
-semestre: DATA.meta.fileNameParsed?.semestre || 'S?',
-annee: DATA.meta.objetParsed?.annee || new Date().getFullYear() + '/' + (new Date().getFullYear() + 1)
-},
-genereLe: new Date().toISOString(),
-ues: {}
-};
+    const referentiel = {
+      version: 2,
+      cohorte: {
+        parcours: DATA.meta.fileNameParsed?.parcours || 'INCONNU',
+        semestre: DATA.meta.fileNameParsed?.semestre || 'S?',
+        annee: DATA.meta.objetParsed?.annee || new Date().getFullYear() + '/' + (new Date().getFullYear() + 1)
+      },
+      genereLe: new Date().toISOString(),
+      ues: {}
+    };
 
-const firstStudent = (DATA.students || [])[0];
-if (!firstStudent || !firstStudent.ues) {
-alert('Données students manquantes.');
-return;
-}
+    const firstStudent = (DATA.students || [])[0];
+    if (!firstStudent || !firstStudent.ues) {
+      alert('Données students manquantes.');
+      return;
+    }
 
-firstStudent.ues.forEach((u, i) => {
-const ue = DATA.ues[i];
-if (!ue) return;
+    firstStudent.ues.forEach((u, i) => {
+      const ue = DATA.ues[i];
+      if (!ue) return;
 
-const rc = recalculAt(0);
-const rcUe = rc && rc.ues && rc.ues[i] ? rc.ues[i] : null;
+      const rc = recalculAt(0);
+      const rcUe = rc && rc.ues && rc.ues[i] ? rc.ues[i] : null;
 
-const ueEntry = {
-libelle: ue.name || ue.code,
-ects: u.credits || null,
-epreuves: [],
-appariements: {}
-};
+      const ueEntry = {
+        libelle: ue.name || ue.code,
+        ects: u.credits || null,
+        epreuves: [],
+        appariements: {}
+      };
 
-if (rcUe && rcUe.examens) {
-rcUe.examens.forEach((ex, j) => {
-if (ex.libelle) {
-ueEntry.epreuves.push({
-ref: ex.libelle,
-libelle: ex.libelle,
-type: ex.type || '',
-coef: ex.coef_mcc || null,
-origine: 'mcc'
-});
-}
-});
-}
+      if (rcUe && rcUe.examens) {
+        rcUe.examens.forEach((ex, j) => {
+          if (ex.libelle) {
+            ueEntry.epreuves.push({
+              ref: ex.libelle,
+              libelle: ex.libelle,
+              type: ex.type || '',
+              coef: ex.coef_mcc || null,
+              origine: 'mcc'
+            });
+          }
+        });
+      }
 
-if (rcUe && rcUe.examens) {
-rcUe.examens.forEach((ex, j) => {
-if (ex.appariement_statut === 'valide' || ex.appariement_statut === 'auto') {
-const uEtu = (DATA.students || [])[0];
-const exPv = uEtu && uEtu.ues && uEtu.ues[i] && uEtu.ues[i].exams ? uEtu.ues[i].exams[j] : null;
-if (exPv && exPv.name) {
-ueEntry.appariements[exPv.name] = {
-epreuve: ex.libelle,
-statut: 'valide',
-noteJury: ''
-};
-}
-}
-});
-}
+      if (rcUe && rcUe.examens) {
+        rcUe.examens.forEach((ex, j) => {
+          if (ex.appariement_statut === 'valide' || ex.appariement_statut === 'auto') {
+            const uEtu = (DATA.students || [])[0];
+            const exPv = uEtu && uEtu.ues && uEtu.ues[i] && uEtu.ues[i].exams ? uEtu.ues[i].exams[j] : null;
+            if (exPv && exPv.name) {
+              ueEntry.appariements[exPv.name] = {
+                epreuve: ex.libelle,
+                statut: 'valide',
+                noteJury: ''
+              };
+            }
+          }
+        });
+      }
 
-if (ueEntry.epreuves.length > 0) {
-referentiel.ues[ue.code] = ueEntry;
-}
-});
+      if (ueEntry.epreuves.length > 0) {
+        referentiel.ues[ue.code] = ueEntry;
+      }
+    });
 
-const blob = new Blob([JSON.stringify(referentiel, null, 2)], { type: 'application/json' });
-const url = URL.createObjectURL(blob);
-const a = document.createElement('a');
-a.href = url;
-a.download = 'appariements_' + (DATA.meta.fileNameParsed?.parcours || 'inconnu') +
-'_' + (DATA.meta.fileNameParsed?.semestre || 'S?') +
-'_' + new Date().toISOString().split('T')[0] + '.json';
-a.click();
-URL.revokeObjectURL(url);
-}
+    const blob = new Blob([JSON.stringify(referentiel, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'appariements_' + (DATA.meta.fileNameParsed?.parcours || 'inconnu') +
+      '_' + (DATA.meta.fileNameParsed?.semestre || 'S?') +
+      '_' + new Date().toISOString().split('T')[0] + '.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
-function init() {
-if (!window.Chart) {
-document.getElementById('main').innerHTML =
-'<div class="warn" style="border-radius:10px;margin:0">⚠ <b>Chart.js introuvable</b> : ' +
-'placez le fichier <b>chart.umd.js</b> dans <b>public/assets/libs/</b> puis rechargez.</div>';
-return;
+  function init() {
+    if (!window.Chart) {
+      document.getElementById('main').innerHTML =
+        '<div class="warn" style="border-radius:10px;margin:0">⚠ <b>Chart.js introuvable</b> : ' +
+        'placez le fichier <b>chart.umd.js</b> dans <b>public/assets/libs/</b> puis rechargez.</div>';
+      return;
     }
     Chart.register(vlines);
 
-fetch('api/analyse.php?token=' + encodeURIComponent(TOKEN) + (GROUP !== null ? '&g=' + GROUP : ''))
+    fetch('api/analyse.php?token=' + encodeURIComponent(TOKEN) + (GROUP !== null ? '&g=' + GROUP : ''))
       .then((r) => r.json())
       .then((j) => {
-if (!j.ok) throw new Error(j.error || 'Erreur inattendue du serveur.');
-DATA = j.data;
-MULTI = j.multi || null;
-_recalcAgg = null;
-renderOverview();
-initSearch();
+        if (!j.ok) throw new Error(j.error || 'Erreur inattendue du serveur.');
+        DATA = j.data;
+        MULTI = j.multi || null;
+        _recalcAgg = null;
+        renderOverview();
+        initSearch();
       })
       .catch((e) => {
-console.error('Erreur analyse :', e);
-document.getElementById('main').innerHTML =
-'<div class="warn" style="border-radius:10px;margin:0">⚠ ' + esc(e.message) +
-'<br><br><a class="btn" href="index.php">← Nouvelle analyse</a></div>';
+        console.error('Erreur analyse :', e);
+        document.getElementById('main').innerHTML =
+          '<div class="warn" style="border-radius:10px;margin:0">⚠ ' + esc(e.message) +
+          '<br><br><a class="btn" href="index.php">← Nouvelle analyse</a></div>';
       });
 
-initThresholds();
+    initThresholds();
   }
 
-document.getElementById('modalClose').addEventListener('click', () => document.getElementById('modal').classList.add('hidden'));
-document.getElementById('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') document.getElementById('modal').classList.add('hidden'); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('modal').classList.add('hidden'); });
+  document.getElementById('modalClose').addEventListener('click', () => document.getElementById('modal').classList.add('hidden'));
+  document.getElementById('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') document.getElementById('modal').classList.add('hidden'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('modal').classList.add('hidden'); });
 
-init();
+  init();
 })();

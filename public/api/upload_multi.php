@@ -300,21 +300,22 @@ function loadRedoublants(string $storage): array
 
 function loadReferentiel(string $storage, string $token, array &$warnings): array
 {
-    // CORRECTION : le champ s'appelle 'appariementsFiles' (avec s) et est un tableau
+    // Le champ s'appelle 'appariementsFiles' et est un tableau (multi-fichiers).
     $f = $_FILES['appariementsFiles'] ?? null;
     if ($f === null || !is_array($f) || empty($f['name'])) {
         return []; // pas de référentiel : comportement historique
     }
 
     $referentiel = [];
-    $names = $f['name'];
-    
+    $uesIsAssoc  = null;   // structure de « ues » du 1er référentiel (true = indexé par code)
+    $seenCodes   = [];     // code UE => nom du fichier source
+    $names       = $f['name'];
+
     foreach ($names as $i => $name) {
         if (($f['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
             $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : erreur de téléversement — ignoré.';
             continue;
         }
-        
         $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
         if ($ext !== 'json') {
             $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : seul .json est accepté — ignoré.';
@@ -333,27 +334,74 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
                 $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : lecture impossible — ignoré.';
                 continue;
             }
-            
             $data = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
             if (!is_array($data) || !isset($data['ues']) || !is_array($data['ues'])) {
                 $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : format JSON invalide (clé « ues » manquante) — ignoré.';
                 continue;
             }
-            
-            $version = $data['version'] ?? 1;
-            if ((int) $version < 1 || (int) $version > 2) {
+            $version = (int) ($data['version'] ?? 1);
+            if ($version < 1 || $version > 2) {
                 $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
             }
-            
-            // Fusionner ce référentiel avec les précédents (ils doivent concerner le même parcours/semestre)
-            if (empty($referentiel)) {
+
+            $ues     = $data['ues'];
+            $isAssoc = $ues !== [] && array_keys($ues) !== range(0, count($ues) - 1);
+
+            if ($referentiel === []) {
+                // 1er référentiel : on le garde tel quel (structure de référence).
                 $referentiel = $data;
-            } else {
-                // Si plusieurs référentiels, on les fusionne (cas multi-parcours dans le même upload)
-                // Pour l'instant, on garde le premier (on gérera le multi-référentiel plus tard)
-                $warnings[] = 'Plusieurs fichiers d\'appariement détectés — seul le premier est utilisé.';
+                $uesIsAssoc  = $isAssoc;
+                foreach ($ues as $k => $ue) {
+                    $code = $isAssoc ? (string) $k : referentielUeCode($ue);
+                    if ($code !== '') {
+                        $seenCodes[$code] = basename((string) $name);
+                    }
+                }
+                continue;
             }
-            
+
+            // Référentiel(s) suivants : FUSION par code UE.
+            if ($version > (int) ($referentiel['version'] ?? 1)) {
+                $referentiel['version'] = $version;
+            }
+            if ($isAssoc !== $uesIsAssoc) {
+                $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » : structure de « ues » différente (indexé par code vs liste) — fusion best-effort.';
+            }
+
+            if ($uesIsAssoc) {
+                foreach ($ues as $k => $ue) {
+                    $code = $isAssoc ? (string) $k : referentielUeCode($ue);
+                    if ($code !== '') {
+                        if (isset($seenCodes[$code])) {
+                            $warnings[] = 'UE « ' . $code . ' » présente à la fois dans « ' . $seenCodes[$code] . ' » et « ' . basename((string) $name) . ' » — version la plus récente conservée.';
+                        } else {
+                            $seenCodes[$code] = basename((string) $name);
+                        }
+                        $referentiel['ues'][$code] = $ue;
+                    } else {
+                        $referentiel['ues'][$k] = $ue; // clé d'origine si code introuvable
+                    }
+                }
+            } else {
+                foreach ($ues as $ue) {
+                    $code = referentielUeCode($ue);
+                    if ($code !== '') {
+                        if (isset($seenCodes[$code])) {
+                            $warnings[] = 'UE « ' . $code . ' » présente à la fois dans « ' . $seenCodes[$code] . ' » et « ' . basename((string) $name) . ' » — version la plus récente conservée.';
+                            // liste : on remplace l'entrée existante au même code
+                            foreach ($referentiel['ues'] as $j => $existing) {
+                                if (referentielUeCode($existing) === $code) {
+                                    $referentiel['ues'][$j] = $ue;
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        $seenCodes[$code] = basename((string) $name);
+                    }
+                    $referentiel['ues'][] = $ue;
+                }
+            }
         } catch (\JsonException $e) {
             $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : JSON invalide (' . $e->getMessage() . ') — ignoré.';
         } catch (\Throwable $e) {
@@ -362,8 +410,23 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
             @unlink($tmp);
         }
     }
-    
+
+    if (count($names) > 1) {
+        $warnings[] = count($names) . ' référentiels d\'appariement fusionnés (' . count($seenCodes) . ' codes UE au total).';
+    }
+
     return $referentiel;
+}
+
+/** Extrait le code UE d'une entrée de référentiel (best-effort, selon la structure du JSON). */
+function referentielUeCode(array $ue): string
+{
+    foreach (['code', 'ue', 'ueCode', 'codeUe', 'code_ue'] as $field) {
+        if (isset($ue[$field]) && is_string($ue[$field])) {
+            return trim($ue[$field]);
+        }
+    }
+    return '';
 }
 
 function cleanStorage(string $dir, int $maxAgeSec): void

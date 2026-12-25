@@ -4,21 +4,21 @@ declare(strict_types=1);
 namespace AnalyticsNotes;
 
 /**
-* Pipeline PV (sortie ApofileParser::analyze) → MCC/référentiel → NoteRecalculator.
-*
-* Sources de référentiel, par ordre de priorité :
-*   1. $referentiel  — fichier d'appariement exporté (format v2) d'une
-*                      session antérieure : PRIME sur le MCC (règle validée
-*                      2026-12-25 : on ne recolle pas des corrections jury).
-*   2. $mccDocs      — MCC(s) uploadé(s), comportement historique.
-*   Si $referentiel est non vide, $mccDocs est ignoré (option (a) validée :
-*   une UE présente dans le MCC mais absente du référentiel est ignorée).
-*
-* Le référentiel est converti en MccDocument/MccUe/MccEpreuve en mémoire :
-* NoteRecalculator et MccMatcher sont inchangés. Le statut d'appariement
-* 'valide' (fourni par le référentiel) est traité comme certain par
-* NoteRecalculator (seul 'echec' déclenche le non-match).
-*/
+ * Pipeline PV (sortie ApofileParser::analyze) → MCC/référentiel → NoteRecalculator.
+ *
+ * Sources de référentiel, par ordre de priorité :
+ *   1. $referentiel  — fichier d'appariement exporté (format v2) d'une
+ *                      session antérieure : PRIME sur le MCC (règle validée
+ *                      2026-12-25 : on ne recolle pas des corrections jury).
+ *   2. $mccDocs      — MCC(s) uploadé(s), comportement historique.
+ *   Si $referentiel est non vide, $mccDocs est ignoré (option (a) validée :
+ *   une UE présente dans le MCC mais absente du référentiel est ignorée).
+ *
+ * Le référentiel est converti en MccDocument/MccUe/MccEpreuve en mémoire :
+ * NoteRecalculator et MccMatcher sont inchangés. Le statut d'appariement
+ * 'valide' (fourni par le référentiel) est traité comme certain par
+ * NoteRecalculator (seul 'echec' déclenche le non-match).
+ */
 class RecalculPipeline
 {
     /** Statut d'appariement fourni par le référentiel (validé antérieurement). */
@@ -156,7 +156,25 @@ class RecalculPipeline
 
             $app = $appairages[$i];
             if ($app['mcc'] === null) {
-                $resultat['ues'][$i] = null;
+                // CORRECTION : l'UE non appariée reste visible dans le JSON
+                // (statut 'non_appariee') au lieu d'être nullée — le front
+                // peut ainsi l'afficher en badge rouge.
+                $resultat['ues'][$i] = [
+                    'recalculable' => false,
+                    'defaut' => false,
+                    'juryDecision' => null,
+                    'moyenne' => null,
+                    'moyennePv' => $uePv['note'],
+                    'statut' => null,
+                    'avertissements' => [],
+                    'examens' => [],
+                    'appariement' => [
+                        'statut' => 'non_appariee',
+                        'code' => (string) ($uePv['code'] ?? ''),
+                        'libelle' => (string) ($ueNames[$i] ?? ''),
+                        'diagnostics' => $app['diagnostics'],
+                    ],
+                ];
                 $toutesRecalc = false;
                 $ueManquantes++;
                 $resultat['avertissements'][] = sprintf(
@@ -433,9 +451,11 @@ class RecalculPipeline
     /**
      * Appairage UE — cascade :
      *  1. préfixe des codes d'épreuves EPR du PV ;
-     *  2. cascade complète du MccMatcher ;
-     *  3. similarité de libellé (seuil 0.75 → 'suggere') ;
-     *  4. option (a) : en mode référentiel, UE absente → échec explicite.
+     *  2. en mode référentiel : appairage DIRECT par code UE (le référentiel
+     *     est indexé par code : VI1DCUBB ↔ VI1DCUBB) — la cascade MccMatcher
+     *     et la similarité de libellé sont INTERDITES (le référentiel prime) ;
+     *  3. en mode MCC : cascade complète du MccMatcher puis similarité ;
+     *  4. sinon : échec explicite.
      *
      * @param array<string, mixed> $uePv
      * @param MccUe[]              $mccUes
@@ -468,7 +488,39 @@ class RecalculPipeline
             }
         }
 
-        // 2) Cascade complète du MccMatcher.
+        if ($sourceReferentiel) {
+            // 2) Mode référentiel : le référentiel PRIME (règle validée
+            //    2026-12-25). Seuls le préfixe (étape 1) et le code direct
+            //    ci-dessous sont acceptés — jamais la cascade MccMatcher ni
+            //    la similarité de libellé, qui pourraient « sauver » une UE
+            //    d'un parcours non couvert par une UE d'un autre parcours.
+
+            // 2b) Appairage DIRECT par code UE. Important : le préfixe des
+            //     épreuves EPR (VIA2CMBB…) n'est PAS le code de l'UE
+            //     (VI1DCUBB) — l'étape 1 ne peut donc pas matcher dans ce
+            //     cas, et le code direct est le seul chemin possible.
+            $codePv = (string) ($uePv['code'] ?? '');
+            if ($codePv !== '') {
+                foreach ($mccUes as $u) {
+                    if ($u->code !== '' && strcasecmp($u->code, $codePv) === 0) {
+                        return [
+                            'mcc' => $u,
+                            'statut' => MccMatcher::STATUT_AUTO,
+                            'diagnostics' => ['UE appariée par code direct (' . $codePv . ') ' . $suffixeSource]
+                        ];
+                    }
+                }
+            }
+
+            // 3) UE absente du référentiel → échec explicite (non appariée).
+            return [
+                'mcc' => null,
+                'statut' => MccMatcher::STATUT_ECHEC,
+                'diagnostics' => ['UE absente du référentiel d\'appariement (ignorée, non ajoutée automatiquement)']
+            ];
+        }
+
+        // 4) Mode MCC : cascade complète du MccMatcher.
         $r = $this->matcher->matchUe(
             (string) ($uePv['code'] ?? ''),
             (string) ($ueNames[$i] ?? ''),
@@ -478,7 +530,7 @@ class RecalculPipeline
             return $r;
         }
 
-        // 3) Similarité de libellé (noms PV tronqués à ~25 caractères).
+        // 5) Similarité de libellé (noms PV tronqués à ~25 caractères).
         $nomPv = $this->matcher->normaliser((string) ($ueNames[$i] ?? ''));
         $best = null;
         $bestScore = 0.0;
@@ -506,15 +558,6 @@ class RecalculPipeline
                         $suffixeSource
                     )
                 ],
-            ];
-        }
-
-        // 4) Option (a) : UE absente du référentiel → échec explicite.
-        if ($sourceReferentiel) {
-            return [
-                'mcc' => null,
-                'statut' => MccMatcher::STATUT_ECHEC,
-                'diagnostics' => ['UE absente du référentiel d\'appariement (ignorée, non ajoutée automatiquement)']
             ];
         }
 
@@ -620,7 +663,7 @@ class RecalculPipeline
             $s === 'ABI' => NoteRecalculator::ST_ABI,
             $s === 'ABJ' => NoteRecalculator::ST_ABJ,
             $s === 'DIS' || $s === 'DEF' || $s === 'ACQ' || $s === 'NACQ'
-                => NoteRecalculator::ST_VIDE,
+            => NoteRecalculator::ST_VIDE,
             default => $s !== '' && is_numeric($s)
                 ? NoteRecalculator::ST_NOTE
                 : NoteRecalculator::ST_VIDE,
