@@ -73,6 +73,11 @@ if (!is_dir($storage) && !mkdir($storage, 0775, true)) {
 
 $token = bin2hex(random_bytes(16));
 $groupFiles = [];
+
+// NOUVEAU : référentiel d'appariement optionnel (export d'une session antérieure)
+$referentiel = [];
+$referentielWarnings = [];
+
 // MCC optionnels : parsés UNE fois (valables pour tous les parcours du lot,
 // le rejet précoce garantissant une cohorte de semestre unique).
 $mccDocs = [];
@@ -96,13 +101,25 @@ try {
 
     [$redouIds, $redouSource] = loadRedoublants($storage);
 
+    // NOUVEAU : lecture du référentiel d'appariement (JSON)
+    $referentiel = loadReferentiel($storage, $token, $referentielWarnings);
+
     $groups = [];
     $keys = [];
     $warnings = [];
-    $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
-    $warnings = array_merge($warnings, $mccWarnings);
+
+    // Si un référentiel est présent, il PRIME sur le MCC (règle validée 2026-12-25).
+    if ($referentiel !== []) {
+        $warnings = array_merge($warnings, $referentielWarnings);
+        $warnings[] = 'Recalcul via référentiel d\'appariement (session antérieure) — MCC ignoré.';
+        // Le MCC n'est pas chargé si le référentiel est présent.
+    } else {
+        $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
+        $warnings = array_merge($warnings, $mccWarnings);
+    }
+
     foreach ($groupFiles as $tmp => $orig) {
-        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs);
+        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs, $referentiel);
         @unlink($tmp);
 
         $fn = $analysis['meta']['fileNameParsed'] ?? null;
@@ -111,6 +128,7 @@ try {
         if ($label === '') {
             $label = preg_replace('/\.xlsx$/i', '', $orig);
         }
+
         // (niveau · semestre) n'est plus répété par parcours : il passe dans le titre global
         $baseKey = ($obj['annee'] ?? '?') . '/' . ($fn['semestre'] ?? '?');
         $n = $keys[$baseKey] ?? 0;
@@ -120,6 +138,7 @@ try {
         foreach ($analysis['warnings'] as $w) {
             $warnings[] = $label . ' : ' . $w;
         }
+
         $groups[] = [
             'key' => $key,
             'label' => $label,
@@ -130,8 +149,7 @@ try {
     }
 
     // Cohorte commune (niveau + semestre) : affichée une seule fois en titre ;
-    // les écarts sont signalés. (Fond de sécurité : le rejet précoce ci-dessus
-    // rend ce cas en pratique inatteignable.)
+    // les écarts sont signalés.
     $multiNiveau = null;
     $multiSemestre = null;
     $cohortKeys = [];
@@ -278,6 +296,47 @@ function loadRedoublants(string $storage): array
     }
 
     return [[], null];
+}
+
+function loadReferentiel(string $storage, string $token, array &$warnings): array
+{
+    $f = $_FILES['appariementsFile'] ?? null;
+    if ($f === null || ($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        return []; // pas de référentiel : comportement historique
+    }
+
+    $name = basename((string) $f['name']);
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    if ($ext !== 'json') {
+        throw new \RuntimeException('Fichier appariements : seul .json est accepté.');
+    }
+
+    $tmp = $storage . '/' . $token . '_appariements.upload';
+    if (!move_uploaded_file($f['tmp_name'], $tmp)) {
+        throw new \RuntimeException('Fichier appariements : déplacement du fichier temporaire impossible.');
+    }
+
+    try {
+        $content = file_get_contents($tmp);
+        if ($content === false) {
+            throw new \RuntimeException('Lecture du fichier impossible.');
+        }
+        $data = json_decode($content, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($data) || !isset($data['ues']) || !is_array($data['ues'])) {
+            throw new \RuntimeException('Format JSON invalide : clé « ues » manquante ou non-tableau.');
+        }
+        $version = $data['version'] ?? 1;
+        if ((int) $version < 1 || (int) $version > 2) {
+            $warnings[] = 'Référentiel en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
+        }
+        return $data;
+    } catch (\JsonException $e) {
+        throw new \RuntimeException('Fichier appariements : JSON invalide (' . $e->getMessage() . ').');
+    } catch (\Throwable $e) {
+        throw new \RuntimeException('Fichier appariements : ' . $e->getMessage());
+    } finally {
+        @unlink($tmp);
+    }
 }
 
 function cleanStorage(string $dir, int $maxAgeSec): void

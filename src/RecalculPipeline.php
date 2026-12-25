@@ -4,24 +4,26 @@ declare(strict_types=1);
 namespace AnalyticsNotes;
 
 /**
- * Pipeline PV (sortie ApofileParser::analyze) → MCC → NoteRecalculator.
- *
- * Consomme $analyse['students'] tel quel : chaque student['ues'][i] porte
- * code / resultat / note / anSession / sessionPrecedente / exams[{code,name,raw,note}].
- * Les UE sans note numérique (matières sans note, option non choisie) et les
- * UE en session précédente (An/Session ou note soulignée, acquis reportés)
- * sont laissées hors recalcul : elles ne sont pas en litige.
- *
- * Matching UE (cascade) :
- *   1. code exact PV ↔ MCC ;
- *   2. préfixe des codes d'épreuves PV (ex. VIA2CMBBE1 → VIA2CMBB) ;
- *   3. similarité de libellé (seuils 0.92 auto / 0.75 suggestion).
- * Matching épreuves (dans le périmètre de l'UE appariée) :
- *   1. similarité de libellé (matchEpreuves) ;
- *   2. positionnel (ordre PV = ordre MCC) → TOUJOURS 'suggere' : le jury valide.
- */
+* Pipeline PV (sortie ApofileParser::analyze) → MCC/référentiel → NoteRecalculator.
+*
+* Sources de référentiel, par ordre de priorité :
+*   1. $referentiel  — fichier d'appariement exporté (format v2) d'une
+*                      session antérieure : PRIME sur le MCC (règle validée
+*                      2026-12-25 : on ne recolle pas des corrections jury).
+*   2. $mccDocs      — MCC(s) uploadé(s), comportement historique.
+*   Si $referentiel est non vide, $mccDocs est ignoré (option (a) validée :
+*   une UE présente dans le MCC mais absente du référentiel est ignorée).
+*
+* Le référentiel est converti en MccDocument/MccUe/MccEpreuve en mémoire :
+* NoteRecalculator et MccMatcher sont inchangés. Le statut d'appariement
+* 'valide' (fourni par le référentiel) est traité comme certain par
+* NoteRecalculator (seul 'echec' déclenche le non-match).
+*/
 class RecalculPipeline
 {
+    /** Statut d'appariement fourni par le référentiel (validé antérieurement). */
+    public const STATUT_VALIDJE = 'valide';
+
     private MccMatcher $matcher;
     private NoteRecalculator $recalc;
 
@@ -36,14 +38,21 @@ class RecalculPipeline
      * @param MccDocument[]                    $mccDocs  un ou plusieurs MCC
      *                                                   (filtrés par semestre ici)
      * @param array<string, string>            $decisionsJury ['CODEUE' => 'def'|'dispense'|'substitution']
+     * @param array<int, string>               $ueNames  libellés UE par index
+     * @param array<string, mixed>             $referentiel fichier d'appariement v2 (peut être [])
      * @return array<int, array<string, mixed>> même longueur/ordre que $students
      *                                               (chaque entrée : null ou résultat)
      */
-    public function recalculerTous(array $students, array $mccDocs, array $decisionsJury = [], array $ueNames = []): array
-    {
+    public function recalculerTous(
+        array $students,
+        array $mccDocs,
+        array $decisionsJury = [],
+        array $ueNames = [],
+        array $referentiel = []
+    ): array {
         $sorties = [];
         foreach ($students as $s) {
-            $sorties[] = $this->recalculerEtudiant($s, $mccDocs, $decisionsJury, $ueNames);
+            $sorties[] = $this->recalculerEtudiant($s, $mccDocs, $decisionsJury, $ueNames, '', $referentiel);
         }
         return $sorties;
     }
@@ -51,17 +60,34 @@ class RecalculPipeline
     /**
      * @param array<string, mixed> $student un élément de $analyse['students']
      */
-    public function recalculerEtudiant(array $student, array $mccDocs, array $decisionsJury = [], array $ueNames = [], string $semestrePv = ''): ?array
-    {
+    public function recalculerEtudiant(
+        array $student,
+        array $mccDocs,
+        array $decisionsJury = [],
+        array $ueNames = [],
+        string $semestrePv = '',
+        array $referentiel = []
+    ): ?array {
         $resultat = [
             'ues' => [],            // parallèle à $student['ues'] (null = pas de recalcul)
             'semestre' => null,     // ['moyenne' => ?float, 'statut' => ?string, 'defaut' => bool]
             'avertissements' => [],
+            'source' => '',         // traçabilité : 'referentiel' | 'mcc' | ''
         ];
 
+        // ---------- Résolution de la source de référentiel ----------
+        $sourceReferentiel = false;
+        if ($referentiel !== [] && isset($referentiel['ues']) && is_array($referentiel['ues'])) {
+            // Règle validée 2026-12-25 : le référentiel exporté PRIME sur le MCC.
+            $mccDocs = $this->construireMccDocsDuReferentiel($referentiel, $resultat['avertissements']);
+            $sourceReferentiel = true;
+            $resultat['source'] = 'referentiel';
+        } else {
+            $resultat['source'] = 'mcc';
+        }
+
         // UE du semestre du PV uniquement : un PV ne porte qu'un semestre,
-        // le MCC en contient deux (S3 + S4). Si le semestre du document est
-        // connu et différent du semestre du PV, on écarte le document.
+        // le MCC en contient deux (S3 + S4).
         $mccUes = [];
         foreach ($mccDocs as $doc) {
             if (
@@ -71,8 +97,6 @@ class RecalculPipeline
                 continue;
             }
             foreach ($doc->ues as $u) {
-                // UE/EC du semestre du document, ou Matière qui porte des
-                // épreuves (choix d'option : le PV pointe la matière réelle).
                 if (
                     $u->semestre !== '' && $semestrePv !== ''
                     && strcasecmp($u->semestre, $semestrePv) !== 0
@@ -85,10 +109,13 @@ class RecalculPipeline
             }
         }
 
-        // Pré-appariement UE (une fois par étudiant : les libellés sont fixes)
-        $appairages = []; // index UE → ['mcc' => ?MccUe, 'statut' => string, 'diag' => string[]]
+        // Appariements épreuves du référentiel, indexés par code UE.
+        $appariementsReferentiel = $this->indexerAppariementsReferentiel($referentiel);
+
+        // Pré-appariement UE (une fois par étudiant : les libellés sont fixes).
+        $appairages = [];
         foreach ($student['ues'] as $i => $uePv) {
-            $appairages[$i] = $this->appairerUe($uePv, $i, $ueNames, $mccUes);
+            $appairages[$i] = $this->appairerUe($uePv, $i, $ueNames, $mccUes, $sourceReferentiel);
         }
 
         $somC = 0.0;
@@ -100,8 +127,6 @@ class RecalculPipeline
         foreach ($student['ues'] as $i => $uePv) {
             $exams = $uePv['exams'] ?? [];
 
-            // UE sans épreuves exploitables : pas de recalcul (matière sans
-            // note, option non choisie, UE entièrement vide…).
             $notesExistantes = 0;
             foreach ($exams as $ex) {
                 $raw = trim((string) ($ex['raw'] ?? ''));
@@ -110,18 +135,11 @@ class RecalculPipeline
                 }
             }
             if ($notesExistantes === 0) {
-                // UE entièrement vide : option non choisie, etc. — hors
-                // recalcul, mais n'empêche pas le calcul du semestre.
                 $resultat['ues'][$i] = null;
                 continue;
             }
 
-            // UE acquise en session précédente (An/Session ou souligné) :
-            // note déjà figée, hors recalcul (l'anomalie '1 note' déjà
-            // couverte par detectAnomalies ne s'applique pas ici).
             if (!empty($uePv['sessionPrecedente'])) {
-                // Note acquise en session précédente : figée, hors recalcul,
-                // mais intégrée au semestre avec sa note PV (elle y compte).
                 $resultat['ues'][$i] = null;
                 $appPrev = $appairages[$i];
                 if (
@@ -140,9 +158,11 @@ class RecalculPipeline
             if ($app['mcc'] === null) {
                 $resultat['ues'][$i] = null;
                 $toutesRecalc = false;
+                $ueManquantes++;
                 $resultat['avertissements'][] = sprintf(
-                    'UE « %s » non appariée au MCC — notes PV conservées (%s)',
+                    'UE « %s » non appariée %s — notes PV conservées (%s)',
                     $uePv['code'],
+                    $sourceReferentiel ? 'au référentiel d\'appariement' : 'au MCC',
                     implode(' ; ', $app['diagnostics'])
                 );
                 continue;
@@ -152,13 +172,20 @@ class RecalculPipeline
             // Contrat NoteRecalculator
             $examensPv = [];
             $appariements = [];
+            $appJuryUe = $appariementsReferentiel[$mccUe->code] ?? [];
             foreach ($exams as $j => $ex) {
                 $examensPv[] = [
                     'libelle' => (string) ($ex['name'] ?? ''),
                     'note' => $ex['note'],
                     'statut' => $this->statutCellule($ex['raw'] ?? ''),
                 ];
-                $appariements[$j] = $this->appairerEpreuve($ex, $j, $mccUe, $mccDocs);
+                $appariements[$j] = $this->appairerEpreuve(
+                    $ex,
+                    $j,
+                    $mccUe,
+                    $mccDocs,
+                    $appJuryUe
+                );
             }
 
             $codeUe = (string) ($uePv['code'] ?? $mccUe->code);
@@ -174,7 +201,6 @@ class RecalculPipeline
                 $decisionsJury
             );
 
-            // Annoter les appariements positionnels pour l'UI (validation jury)
             foreach ($r['examens'] as $k => $ep) {
                 $ap = $appariements[$k] ?? null;
                 $r['examens'][$k]['appariement_statut'] = $ap['statut'] ?? 'echec';
@@ -182,8 +208,7 @@ class RecalculPipeline
 
             // Signal suspect : épreuve appariée par similarité/position uniquement
             // ET écart important avec la note d'UE du PV → mauvais appariement
-            // probable (ex. « Présence et participation en TD » SC 0,5 attribué
-            // à une note CC1 qui est un écrit AC 1,25).
+            // probable.
             $nSuggeres = 0;
             foreach ($r['examens'] as $ep) {
                 if (($ep['appariement_statut'] ?? '') === MccMatcher::STATUT_SUGGERE) {
@@ -212,13 +237,7 @@ class RecalculPipeline
             );
 
             if ($r['recalculable'] && $r['statut'] !== null) {
-                // UE en DEF (ou pending) : le semestre sera DEF, sans moyenne.
                 if ($r['statut'] === 'DEF') {
-                    // UE défaillante → semestre DEF sans moyenne (l'absence à
-                    // toutes les évaluations équivaut à une défaillance à l'UE,
-                    // ni l'UE ni le semestre ne sont validés). Les UE
-                    // suivantes sont quand même annotées, juste exclues de la
-                    // moyenne de semestre.
                     $resultat['semestre'] = [
                         'statut' => 'DEF',
                         'moyenne' => null,
@@ -253,19 +272,183 @@ class RecalculPipeline
         return $resultat;
     }
 
+    // ---------- Référentiel d'appariement (format v2) ----------
+
+    /**
+     * Convertit le référentiel JSON v2 en MccDocument unique en mémoire.
+     *
+     * Format v2 :
+     * {
+     *   "version": 2,
+     *   "cohorte": {"parcours": "...", "semestre": "S3", "annee": "..."},
+     *   "genereLe": "...",
+     *   "ues": {
+     *     "CODEUE": {
+     *       "libelle": "...",
+     *       "ects": 6,
+     *       "epreuves": [
+     *         {"ref": "CC1", "libelle": "...", "type": "AC", "coef": 0.75,
+     *          "origine": "mcc"|"manuel"}
+     *       ],
+     *       "appariements": {
+     *         "libelléEpreuvePv": {"epreuve": "CC1", "statut": "valide",
+     *                              "noteJury": "..."}
+     *       }
+     *     }
+     *   }
+     * }
+     *
+     * @param array<string, mixed> $referentiel
+     * @param string[]             $avertissements (référence)
+     * @return MccDocument[]
+     */
+    private function construireMccDocsDuReferentiel(array $referentiel, array &$avertissements): array
+    {
+        $version = $referentiel['version'] ?? 1;
+        if ((int) $version > 2) {
+            $avertissements[] = sprintf(
+                'Référentiel d\'appariement en version %s (attendu ≤ 2) — traitement best-effort',
+                $version
+            );
+        }
+
+        $cohorte = is_array($referentiel['cohorte'] ?? null) ? $referentiel['cohorte'] : [];
+        $semestreDoc = strtoupper(trim((string) ($cohorte['semestre'] ?? '')));
+
+        $doc = new MccDocument();
+        $doc->semestre = $semestreDoc;
+
+        foreach ((array) ($referentiel['ues'] ?? []) as $codeUe => $ueData) {
+            if (!is_array($ueData)) {
+                continue;
+            }
+            $ue = new MccUe();
+            $ue->code = (string) $codeUe;
+            $ue->libelle = (string) ($ueData['libelle'] ?? '');
+            $ue->ects = isset($ueData['ects']) && is_numeric($ueData['ects'])
+                ? (float) $ueData['ects']
+                : null;
+            $ue->semestre = $semestreDoc;
+            $ue->nature = 'UE';
+
+            foreach ((array) ($ueData['epreuves'] ?? []) as $epData) {
+                if (!is_array($epData)) {
+                    continue;
+                }
+                $ep = new MccEpreuve();
+                $ep->libelle = (string) ($epData['libelle'] ?? '');
+                $type = strtoupper(trim((string) ($epData['type'] ?? '')));
+                $ep->type = in_array($type, ['AC', 'SC'], true) ? $type : '';
+                $ep->coef = isset($epData['coef']) && is_numeric($epData['coef'])
+                    ? (float) $epData['coef']
+                    : null;
+                $ue->examens[] = $ep;
+            }
+
+            $doc->ues[] = $ue;
+        }
+
+        // Garde-fou Σcoefs = ECTS (même règle que MccParser::checkCoherences).
+        foreach ($doc->ues as $u) {
+            if ($u->ects === null || $u->examens === []) {
+                continue;
+            }
+            $sum = array_sum(array_map(
+                static fn(MccEpreuve $e) => $e->coef ?? 0.0,
+                $u->examens
+            ));
+            if (abs($sum - $u->ects) > 1e-9) {
+                $avertissements[] = sprintf(
+                    'Référentiel : %s (%s) : Σ coefficients épreuves = %s ≠ ECTS %s',
+                    $u->code !== '' ? $u->code : $u->libelle,
+                    $u->semestre,
+                    rtrim(rtrim(number_format($sum, 2), '0'), '.'),
+                    rtrim(rtrim(number_format($u->ects, 2), '0'), '.')
+                );
+            }
+        }
+
+        return [$doc];
+    }
+
+    /**
+     * Indexe les appariements épreuves du référentiel par code UE.
+     * Clé = libellé PV normalisé via MccMatcher::normaliser (aligné sur le
+     * reste du système : accents/ponctuation ignorés).
+     * Retour : ['CODEUE' => ['libelléPvNormalisé' => MccEpreuve, ...]]
+     *
+     * @param array<string, mixed> $referentiel
+     * @return array<string, array<string, MccEpreuve>>
+     */
+    private function indexerAppariementsReferentiel(array $referentiel): array
+    {
+        $index = [];
+        foreach ((array) ($referentiel['ues'] ?? []) as $codeUe => $ueData) {
+            if (!is_array($ueData)) {
+                continue;
+            }
+            // Index local ref → MccEpreuve (reconstruit depuis epreuves).
+            $parRef = [];
+            foreach ((array) ($ueData['epreuves'] ?? []) as $epData) {
+                if (!is_array($epData)) {
+                    continue;
+                }
+                $ep = new MccEpreuve();
+                $ep->libelle = (string) ($epData['libelle'] ?? '');
+                $type = strtoupper(trim((string) ($epData['type'] ?? '')));
+                $ep->type = in_array($type, ['AC', 'SC'], true) ? $type : '';
+                $ep->coef = isset($epData['coef']) && is_numeric($epData['coef'])
+                    ? (float) $epData['coef']
+                    : null;
+                $ref = trim((string) ($epData['ref'] ?? $ep->libelle));
+                if ($ref !== '') {
+                    $parRef[$ref] = $ep;
+                }
+            }
+
+            $entries = [];
+            foreach ((array) ($ueData['appariements'] ?? []) as $libellePv => $appData) {
+                if (!is_array($appData)) {
+                    continue;
+                }
+                $ref = trim((string) ($appData['epreuve'] ?? ''));
+                if ($ref === '' || !isset($parRef[$ref])) {
+                    continue;
+                }
+                $cle = $this->matcher->normaliser((string) $libellePv);
+                if ($cle === '') {
+                    continue;
+                }
+                $entries[$cle] = $parRef[$ref];
+            }
+            if ($entries !== []) {
+                $index[(string) $codeUe] = $entries;
+            }
+        }
+        return $index;
+    }
+
+    // ---------- Appairage UE ----------
+
     /**
      * Appairage UE — cascade :
-     *  1. préfixe des codes d'épreuves EPR du PV (VIA2CMBBE1 → VIA2CMBB) :
-     *     les codes d'épreuves du PV commencent par le code de la Matière MCC
-     *     source, qui est souvent le code de l'UE MCC ;
-     *  2. cascade complète du MccMatcher (code exact, libellé, matchKey).
+     *  1. préfixe des codes d'épreuves EPR du PV ;
+     *  2. cascade complète du MccMatcher ;
+     *  3. similarité de libellé (seuil 0.75 → 'suggere') ;
+     *  4. option (a) : en mode référentiel, UE absente → échec explicite.
      *
      * @param array<string, mixed> $uePv
      * @param MccUe[]              $mccUes
+     * @param bool                 $sourceReferentiel
      * @return array{mcc: ?MccUe, statut: string, diagnostics: string[]}
      */
-    private function appairerUe(array $uePv, int $i, array $ueNames, array $mccUes): array
+    private function appairerUe(array $uePv, int $i, array $ueNames, array $mccUes, bool $sourceReferentiel): array
     {
+        $suffixeSource = $sourceReferentiel
+            ? 'au référentiel d\'appariement'
+            : 'au MCC';
+
+        // 1) Préfixe des codes d'épreuves EPR du PV.
         $prefixes = [];
         foreach ($uePv['exams'] ?? [] as $ex) {
             $code = (string) ($ex['code'] ?? '');
@@ -279,11 +462,13 @@ class RecalculPipeline
                     return [
                         'mcc' => $u,
                         'statut' => MccMatcher::STATUT_AUTO,
-                        'diagnostics' => ['Apparié par préfixe de code épreuve (' . $pref . ')']
+                        'diagnostics' => ['Apparié par préfixe de code épreuve (' . $pref . ') ' . $suffixeSource]
                     ];
                 }
             }
         }
+
+        // 2) Cascade complète du MccMatcher.
         $r = $this->matcher->matchUe(
             (string) ($uePv['code'] ?? ''),
             (string) ($ueNames[$i] ?? ''),
@@ -293,14 +478,13 @@ class RecalculPipeline
             return $r;
         }
 
-        // Niveau 3 : similarité de libellé (noms PV tronqués à ~25 caractères :
-        // « Réactivité en chimie orga » vs « Réactivité en chimie organique »).
+        // 3) Similarité de libellé (noms PV tronqués à ~25 caractères).
         $nomPv = $this->matcher->normaliser((string) ($ueNames[$i] ?? ''));
         $best = null;
         $bestScore = 0.0;
         foreach ($mccUes as $u) {
             if ($u->examens === []) {
-                continue; // pas de contenu à appairer
+                continue;
             }
             $s = $this->similariteLibelles(
                 $nomPv,
@@ -317,12 +501,23 @@ class RecalculPipeline
                 'statut' => MccMatcher::STATUT_SUGGERE,
                 'diagnostics' => [
                     sprintf(
-                        'Apparié par similarité de libellé (%.2f) — à valider par le jury',
-                        $bestScore
+                        'Apparié par similarité de libellé (%.2f) — à valider par le jury %s',
+                        $bestScore,
+                        $suffixeSource
                     )
                 ],
             ];
         }
+
+        // 4) Option (a) : UE absente du référentiel → échec explicite.
+        if ($sourceReferentiel) {
+            return [
+                'mcc' => null,
+                'statut' => MccMatcher::STATUT_ECHEC,
+                'diagnostics' => ['UE absente du référentiel d\'appariement (ignorée, non ajoutée automatiquement)']
+            ];
+        }
+
         return $r;
     }
 
@@ -344,15 +539,28 @@ class RecalculPipeline
     // ---------- Appairage épreuves ----------
 
     /**
-     * @param array<string, mixed> $ex  épreuve PV {code, name, raw, note}
+     * @param array<string, mixed> $ex épreuve PV {code, name, raw, note}
+     * @param array<string, MccEpreuve> $appJuryUe appariements du référentiel
+     *        pour l'UE (clé = libellé PV normalisé, valeur = MccEpreuve)
      */
-    private function appairerEpreuve(array $ex, int $index, MccUe $mccUe, array $mccDocs): array
+    private function appairerEpreuve(array $ex, int $index, MccUe $mccUe, array $mccDocs, array $appJuryUe = []): array
     {
         $echec = MccMatcher::STATUT_ECHEC;
 
-        // 1) Similarité de libellé, restreinte au périmètre de l'UE
-        //    (y compris Matières enfants pour les UE à options).
+        // 0) Appariement fourni par le référentiel (validé antérieurement) :
+        //    il prime sur la similarité et le positionnel. NoteRecalculator
+        //    ne rejette que le statut 'echec' : 'valide' est traité comme
+        //    certain (coef et type du référentiel appliqués).
+        if ($appJuryUe !== []) {
+            $cle = $this->matcher->normaliser((string) ($ex['name'] ?? ''));
+            if ($cle !== '' && isset($appJuryUe[$cle])) {
+                return ['mcc' => $appJuryUe[$cle], 'statut' => self::STATUT_VALIDJE];
+            }
+        }
+
         $examensMcc = $this->examensEffectifs($mccUe, $mccDocs);
+
+        // 1) Similarité de libellé, restreinte au périmètre de l'UE.
         if ($examensMcc !== []) {
             $res = $this->matcher->matchEpreuves(
                 [(string) ($ex['name'] ?? '')],
@@ -363,8 +571,7 @@ class RecalculPipeline
             }
         }
 
-        // 2) Positionnel (ordre PV = ordre MCC) : activé, mais toujours
-        //    'suggere' — le jury valide dans l'interface.
+        // 2) Positionnel (ordre PV = ordre référentiel) : toujours 'suggere'.
         foreach ($examensMcc as $j => $ep) {
             if ($j === $index) {
                 return ['mcc' => $ep, 'statut' => MccMatcher::STATUT_SUGGERE];
@@ -376,9 +583,7 @@ class RecalculPipeline
 
     /**
      * Épreuves effectives d'une UE : les siennes + celles des Matières
-     * enfants (UE à options). Pour les UE dont le code MCC est aussi le
-     * préfixe de codes d'épreuves (VIA2CMBB ← VIA2CMBBE1), on inclut aussi
-     * les épreuves des Matières MCC dont le code commence par le code UE.
+     * enfants (UE à options).
      *
      * @param MccDocument[] $mccDocs
      */
@@ -392,7 +597,6 @@ class RecalculPipeline
             }
         }
         foreach ($this->matcher->examensEffectifs($ue, $tous) as $e) {
-            // évite les doublons si déjà présentes dans $ue->examens
             $deja = false;
             foreach ($examens as $ex) {
                 if ($ex === $e) {
@@ -409,7 +613,6 @@ class RecalculPipeline
 
     // ---------- Helpers ----------
 
-
     private function statutCellule(mixed $raw): string
     {
         $s = strtoupper(trim((string) $raw));
@@ -417,7 +620,7 @@ class RecalculPipeline
             $s === 'ABI' => NoteRecalculator::ST_ABI,
             $s === 'ABJ' => NoteRecalculator::ST_ABJ,
             $s === 'DIS' || $s === 'DEF' || $s === 'ACQ' || $s === 'NACQ'
-            => NoteRecalculator::ST_VIDE, // note unique résiduale → DEF
+                => NoteRecalculator::ST_VIDE,
             default => $s !== '' && is_numeric($s)
                 ? NoteRecalculator::ST_NOTE
                 : NoteRecalculator::ST_VIDE,

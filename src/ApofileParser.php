@@ -68,7 +68,7 @@ final class ApofileParser
 
     /* ============================== ANALYSE ============================== */
 
-    public function analyze(array $redoublantIds = [], array $mccDocs = []): array
+    public function analyze(array $redoublantIds = [], array $mccDocs = [], array $referentiel = []): array
     {
         $this->parseFileNameMeta();
         $this->parseObjetCell();
@@ -99,17 +99,16 @@ final class ApofileParser
 
         $students = $this->readStudents($matrix);
 
-        // Recalcul via MCC (si des fichiers MCC ont été téléversés).
+        // Recalcul via MCC ou référentiel d'appariement (si fichiers téléversés).
         $recalculs = null;
-        if ($mccDocs !== []) {
-            $semestrePv = $this->meta['fileNameParsed']['semestre'] ?? '';
+        if ($mccDocs !== [] || $referentiel !== []) {
             $pipeline = new RecalculPipeline();
             $recalculs = $pipeline->recalculerTous(
                 $students,
                 $mccDocs,
                 [],               // décisions jury (saisie manuelle, commit 5)
                 $this->ueNames(),
-                (string) $semestrePv
+                $referentiel      // NOUVEAU : référentiel d'appariement (prioritaire)
             );
         }
 
@@ -1301,7 +1300,7 @@ final class ApofileParser
         }
 
         $this->meta['objet'] = $objet;
-        if (preg_match('/Année\s*:\s*(\d{4})\s*\/?\s*(\d{2,4})/iu', $objet, $m)) {
+        if (preg_match('/Année\s*:\s*(\d{4})\s*\/\s*(\d{2,4})/iu', $objet, $m)) {
             $this->meta['objetParsed']['annee'] = $m[1] . '/' . $m[2];
         }
         if (preg_match('/Session\s*:\s*(\d+)/iu', $objet, $m)) {

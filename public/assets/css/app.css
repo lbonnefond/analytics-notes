@@ -192,3 +192,4 @@ td.recalc-diff { color: #dc2626; font-weight: 700; background: #fef2f2; }
 .badge.b-SUBSTITUTION { background: #7c3aed; color: #fff; }
 .badge.b-SUGGERE { background: #d97706; color: #fff; }
 .badge.b-JURY_VALIDE { background: #16a34a; color: #fff; }
+.badge.b-VALIDE { background: #16a34a; color: white; }
