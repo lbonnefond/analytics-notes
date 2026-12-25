@@ -500,6 +500,48 @@
       });
     }
 
+    const validerTousBtn = document.getElementById('validerTousSuggere');
+    if (validerTousBtn) {
+      validerTousBtn.addEventListener('click', () => {
+        // Valide en une fois toutes les épreuves au statut 'suggere'.
+        // CORRECTION : on parcourt TOUS les étudiants (pas seulement le
+        // premier) pour couvrir toutes les UE — y compris les optionnelles
+        // (Anglais OU Allemand) portées par d'autres étudiants.
+        const students = DATA.students || [];
+        const rcAll = (DATA.recalculs && Array.isArray(DATA.recalculs)) ? DATA.recalculs : [];
+        for (let j = 0; j < (DATA.ues || []).length; j++) {
+          const ue = DATA.ues[j];
+          if (!ue) continue;
+          // Pour chaque UE, on prend le premier étudiant qui l'a réellement.
+          let uEtu = null;
+          let rUe = null;
+          for (let s = 0; s < students.length; s++) {
+            const u = (students[s].ues || [])[j];
+            if (!u) continue;
+            const rc = (rcAll[s] && Array.isArray(rcAll[s].ues)) ? rcAll[s].ues[j] : null;
+            const hasNotes = (u.exams || []).some((ex) => String(ex.raw ?? '').trim() !== '');
+            if (hasNotes || rc !== null) { uEtu = u; rUe = rc; break; }
+          }
+          if (!uEtu || !rUe || !rUe.examens) continue;
+          const examsPv = uEtu.exams || [];
+          rUe.examens.forEach((exRc, k) => {
+            const exPv = examsPv[k] || {};
+            const libelle = exPv.name || exPv.code || '—';
+            const key = getAppariementKey(ue.code, libelle);
+            const statutOriginal = exRc.appariement_statut || 'echec';
+            const statut = getAppariementStatut(ue.code, libelle, statutOriginal);
+            if (statutOriginal === 'suggere' && statut !== 'valide') {
+              appariementsCorrections[key] = {
+                ...appariementsCorrections[key],
+                statut: 'valide'
+              };
+            }
+          });
+        }
+        renderOverview();
+      });
+    }
+
     const exportBtn = document.getElementById('exportReferentiel');
     if (exportBtn) {
       exportBtn.addEventListener('click', (e) => {
@@ -803,6 +845,9 @@
 
     return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
       '<label style="margin-left:16px;font-size:13px"><input type="checkbox" id="filterSuggestions"' + (showOnlySuggestions ? ' checked' : '') + '> Afficher uniquement les suggestions</label>' +
+      (totalSuggere > 0
+        ? '<button class="btn small" id="validerTousSuggere" style="margin-left:16px">✓ Tout valider les ' + totalSuggere + ' suggestion(s)</button>'
+        : '') +
       '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
       '<div id="appariements-content">' +
       '<p class="muted">Total : <b>' + totalAuto + '</b> auto · <b style="color:#d97706">' + totalSuggere + '</b> suggérés · <b style="color:#16a34a">' + totalValide + '</b> validés · <b style="color:#dc2626">' + totalEchec + '</b> échecs · <b style="color:#dc2626;font-weight:700">' + totalNonAppariee + '</b> non appariée(s) · <b>' + totalSansRecalcul + '</b> non recalculée(s)</p>' +
