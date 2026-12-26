@@ -835,9 +835,22 @@
         '<div id="appariements-content"><p class="muted">Aucun appariement à valider ou filtré.</p></div></section>';
     }
 
-    const tousValides = totalNonAppariee === 0 && ueGroups.every((g) =>
-      g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto' || e.statut === 'manuel')
-    );
+    // Vérifier que TOUTES les UE ont des appariements complets (pas juste valides)
+    const toutesUesCompletes = ueGroups.every((g) => {
+      if (g.nonAppariee) return false;
+      if (g.modeManuel) {
+        // En mode manuel, vérifier dans manualAppariementsData
+        const ueManualData = manualAppariementsData[g.code];
+        if (!ueManualData) return false;
+        return g.exams.every((e) => {
+          const exData = ueManualData[e.exPvLibelle];
+          return exData && exData.type && exData.coef !== undefined;
+        });
+      }
+      // En mode MCC, vérifier que toutes les épreuves sont validées ou auto
+      return g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto');
+    });
+    const tousValides = totalNonAppariee === 0 && toutesUesCompletes;
 
     const groupsHtml = ueGroups.map((g) => {
       if (g.nonAppariee) {
@@ -852,7 +865,8 @@
       if (g.modeManuel) {
         const examsHtml = g.exams.map((e, idx) => {
           const key = getAppariementKey(g.code, e.exPvLibelle);
-          const correction = appariementsCorrections[key] || {};
+          const manualData = manualAppariementsData[g.code]?.[e.exPvLibelle] || {};
+          const correction = { ...appariementsCorrections[key], ...manualData };
           const inputKey = key.replace(/[^a-zA-Z0-9]/g, '-');
           return '<tr><td>' + esc(e.exPvLibelle) + '</td>' +
             '<td><input type="text" id="corr-' + inputKey + '-libelle" style="width:100%;padding:4px" ' +
@@ -915,14 +929,20 @@
       '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
       '<div id="appariements-content">' +
       '<p class="muted">Total : <b>' + totalAuto + '</b> auto · <b style="color:#d97706">' + totalSuggere + '</b> suggérés · <b style="color:#16a34a">' + totalValide + '</b> validés · <b style="color:#dc2626">' + totalEchec + '</b> échecs · <b style="color:#dc2626;font-weight:700">' + totalNonAppariee + '</b> non appariée(s) · <b>' + totalSansRecalcul + '</b> non recalculée(s)</p>' +
+      '</div>' +
+      '<div style="margin-top:16px;padding:12px;background:#f8fafc;border-radius:8px">' +
+      '<b>Remplissage rapide (toutes les UE) :</b><br>' +
       groupsHtml +
       '<div style="margin-top:24px;text-align:center">' +
       (tousValides
         ? '<button class="btn" id="exportAppariementsFinal">📋 Exporter le référentiel d\'appariement</button>'
-        : '<p class="muted">⚠ Export disponible une fois tous les appariements validés ou corrigés' +
+        : '<p class="muted">⚠ Export disponible une fois que toutes les UE sont complètes' +
         (totalNonAppariee > 0
           ? ' — et ' + totalNonAppariee + ' UE non appariée(s) à couvrir dans le référentiel.'
-          : '.') + '</p>') +
+          : ' — renseignez tous les types et coefficients.') + '</p>') +
+      '<label style="margin-top:8px;display:inline-block">Type par défaut : <select id="global-defaut-type" style="padding:4px"><option value="">—</option><option value="AC">AC</option><option value="SC">SC</option></select></label> ' +
+      '<label style="margin-left:16px">Coef par défaut : <input type="number" id="global-defaut-coef" step="0.25" min="0" style="width:80px;padding:4px" placeholder="1.00"></label> ' +
+      '<button class="btn" style="margin-left:16px" onclick="remplirToutGlobal()">Remplir tout</button>' +
       '</div>' +
       '</div></section>';
   }
@@ -1999,6 +2019,39 @@
       }
     }
     console.log('manualAppariementsData mis à jour:', manualAppariementsData);
+  };
+
+  window.remplirToutGlobal = function () {
+    const typeDefaut = document.getElementById('global-defaut-type')?.value;
+    const coefDefaut = parseFloat(document.getElementById('global-defaut-coef')?.value);
+
+    if (!typeDefaut && isNaN(coefDefaut)) {
+      alert('Veuillez choisir un type et/ou un coefficient par défaut.');
+      return;
+    }
+
+    const students = DATA.students || [];
+
+    DATA.ues.forEach((ue, ueIdx) => {
+      // Trouver le premier étudiant qui a cette UE
+      for (let s = 0; s < students.length; s++) {
+        const u = (students[s].ues || [])[ueIdx];
+        if (!u) continue;
+        const hasNotes = (u.exams || []).some((ex) => String(ex.raw ?? '').trim() !== '');
+        if (!hasNotes) continue;
+
+        // Remplir pour toutes les épreuves
+        (u.exams || []).forEach(ex => {
+          const libelle = ex.name || ex.code;
+          if (!libelle) return;
+          if (typeDefaut) updateManualData(ue.code, libelle, 'type', typeDefaut);
+          if (!isNaN(coefDefaut)) updateManualData(ue.code, libelle, 'coef', coefDefaut);
+        });
+        break;
+      }
+    });
+
+    renderOverview();
   };
 
   init();
