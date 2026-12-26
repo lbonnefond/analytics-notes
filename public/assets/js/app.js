@@ -10,6 +10,7 @@
   let ueMode = 'all';
   let semMode = 'all';
   let showOnlySuggestions = false;
+  let manualAppariementsData = {};
 
   /* ---------- mode de notes : PV original ou recalcul (MCC) ---------- */
 
@@ -424,7 +425,7 @@
       '</div>' +
       '</section>' +
       overviewKpisHtml() +
-      (GROUP !== null ? appariementsValidationHtml() : '') +
+      appariementsValidationHtml() +
       '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Distribution des notes du semestre</h2>' +
       '<div class="toggle">' +
       '<button id="semAll" class="active">Tous les étudiants</button>' +
@@ -557,6 +558,47 @@
         exportReferentielAvecCorrections();
       });
     }
+
+    const saveManualBtn = document.getElementById('saveManualInputs');
+    if (saveManualBtn) {
+      saveManualBtn.addEventListener('click', () => {
+        // Capturer toutes les valeurs des champs manuels
+        document.querySelectorAll('.manual-correction-input, input[id$="-libelle"]').forEach(input => {
+          const key = input.dataset?.key || input.id?.replace('corr-', '').replace('-libelle', '').replace(/-/g, '|');
+          if (!key) return;
+
+          if (!appariementsCorrections[key]) {
+            appariementsCorrections[key] = {};
+          }
+
+          if (input.id && input.id.endsWith('-libelle')) {
+            appariementsCorrections[key].libelleMcc = input.value.trim();
+          } else if (input.tagName === 'SELECT') {
+            appariementsCorrections[key].type = input.value;
+          } else if (input.type === 'number') {
+            const coef = parseFloat(input.value);
+            if (!isNaN(coef)) {
+              appariementsCorrections[key].coef = coef;
+            }
+          }
+
+          appariementsCorrections[key].statut = 'manuel';
+        });
+
+        alert('Saisies enregistrées. Vous pouvez maintenant exporter.');
+        renderOverview();
+      });
+    }
+
+    // Event listeners pour la saisie manuelle des appariements
+    document.querySelectorAll('.manual-correction-input').forEach(input => {
+      input.addEventListener('blur', (e) => {
+        const key = e.target.dataset.key;
+        if (!key) return;
+        const [ueCode, exPvLibelle] = key.split('|');
+        enregistrerCorrectionManuelle(ueCode, exPvLibelle);
+      });
+    });
   }
 
   function updateNotesModeHint() {
@@ -664,19 +706,13 @@
   }
 
   function appariementsValidationHtml() {
-    if (!hasRecalcul()) return '';
     const students = DATA.students || [];
     if (students.length === 0) return '';
 
-    // CORRECTION : les UE optionnelles (Anglais OU Allemand au S3, etc.)
-    // mean qu'aucun étudiant ne porte toutes les UE du parcours. La tuile
-    // doit refléter TOUTES les UE du parcours : pour chaque UE, on prend les
-    // informations du PREMIER étudiant qui l'a réellement (notes au PV ou
-    // recalcul disponible) — indépendamment du fait qu'un redoublant l'ait
-    // obtenue en session précédente.
     const uesPv = DATA.ues || [];
     const rcAll = (DATA.recalculs && Array.isArray(DATA.recalculs)) ? DATA.recalculs : [];
     const ueGroupsData = [];
+
     for (let j = 0; j < uesPv.length; j++) {
       const ue = uesPv[j];
       let found = null;
@@ -689,6 +725,7 @@
       }
       ueGroupsData.push({ ue: ue, found: found });
     }
+
     const ueGroups = [];
     let totalAuto = 0;
     let totalSuggere = 0;
@@ -703,24 +740,44 @@
       const rUe = item.found ? item.found.rc : null;
       if (!ue || !uEtu) continue;
 
-      // UE sans recalcul : on affiche un motif explicite au lieu de sauter.
-      // (rUe null = aucune note au PV ou session précédente — le pipeline ne
-      //  recalculce pas ces UE ; ce n'est pas un problème d'appariement.)
-      if (!rUe) {
+      // Si pas de recalcul disponible (pas de MCC/référentiel), mode manuel
+      if (!rUe || !rUe.examens) {
         totalSansRecalcul++;
-        ueGroups.push({
+        const examsPv = uEtu.exams || [];
+        const ueGroup = {
           code: ue.code,
           name: ue.name || ue.code,
           sansRecalcul: true,
-          motif: uEtu.sessionPrecedente
-            ? 'Obtenue en session précédente — non recalculée.'
-            : 'Aucune note au PV — non recalculée.',
+          modeManuel: true,
           exams: []
-        });
+        };
+
+        // Créer une entrée pour chaque épreuve du PV
+        for (let k = 0; k < examsPv.length; k++) {
+          const exPv = examsPv[k] || {};
+          const libelle = exPv.name || exPv.code || '—';
+          const key = getAppariementKey(ue.code, libelle);
+          const correction = appariementsCorrections[key];
+
+          ueGroup.exams.push({
+            exPvLibelle: libelle,
+            exRcLibelle: correction?.libelleMcc || '—',
+            type: correction?.type || '',
+            coef: correction?.coef !== undefined ? correction.coef : null,
+            statut: correction?.statut || 'manuel',
+            statutOriginal: 'manuel',
+            estCorrige: !!correction,
+            modeManuel: true
+          });
+        }
+
+        if (ueGroup.exams.length > 0) {
+          ueGroups.push(ueGroup);
+        }
         continue;
       }
 
-      // UE non appariée (référentiel/MCC) : badge rouge, visible.
+      // Code existant pour le mode MCC/référentiel...
       if (rUe.appariement && rUe.appariement.statut === 'non_appariee') {
         totalNonAppariee++;
         ueGroups.push({
@@ -733,7 +790,6 @@
         continue;
       }
 
-      // Garde-fou : UE présente mais sans structure examens (ne devrait pas arriver).
       if (!rUe.examens) continue;
 
       const examsPv = uEtu.exams || [];
@@ -775,72 +831,80 @@
     }
 
     if (ueGroups.length === 0) {
-      return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
-        '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
+      return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2></div>' +
         '<div id="appariements-content"><p class="muted">Aucun appariement à valider ou filtré.</p></div></section>';
     }
 
-    // CORRECTION : « tout validé » exige en plus qu'aucune UE ne soit
-    // non appariée — sinon un parcours absent du référentiel passait
-    // silencieusement (ueGroups ne contenait que les UE couvertes).
     const tousValides = totalNonAppariee === 0 && ueGroups.every((g) =>
-      g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto')
+      g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto' || e.statut === 'manuel')
     );
 
     const groupsHtml = ueGroups.map((g) => {
       if (g.nonAppariee) {
-        return '<div class="ue-group" style="margin-bottom:24px">' +
-          '<h3 style="margin-bottom:8px">' + esc(g.code) + ' — ' + esc(g.name) +
-          ' <span class="badge" style="background:#dc2626;color:#fff">non appariée</span></h3>' +
+        return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) +
+          ' <span class="badge b-NA">non appariée</span></h4>' +
           '<p class="muted">' + (g.diagnostics.length
             ? esc(g.diagnostics.join(' · '))
-            : 'UE absente du référentiel / du MCC — parcours non couvert.') + '</p>' +
-          '</div>';
+            : 'UE absente du référentiel / du MCC — parcours non couvert.') + '</p></div>';
       }
-      if (g.nonAppariee || g.sansRecalcul) {
-        const isNa = g.sansRecalcul;
-        return '<div class="ue-group" style="margin-bottom:24px">' +
-          '<h3 style="margin-bottom:8px">' + esc(g.code) + ' — ' + esc(g.name) + ' ' +
-          (isNa
-            ? '<span class="badge b-NA">non recalculée</span>'
-            : '<span class="badge" style="background:#dc2626;color:#fff">non appariée</span>') +
-          '</h3>' +
-          '<p class="muted">' + (isNa
-            ? esc(g.motif)
-            : esc(g.diagnostics.length ? g.diagnostics.join(' · ') : 'UE absente du référentiel / du MCC.')) + '</p>' +
-          '</div>';
+
+      // Mode manuel : afficher des champs de saisie
+      if (g.modeManuel) {
+        const examsHtml = g.exams.map((e, idx) => {
+          const key = getAppariementKey(g.code, e.exPvLibelle);
+          const correction = appariementsCorrections[key] || {};
+          const inputKey = key.replace(/[^a-zA-Z0-9]/g, '-');
+          return '<tr><td>' + esc(e.exPvLibelle) + '</td>' +
+            '<td><input type="text" id="corr-' + inputKey + '-libelle" style="width:100%;padding:4px" ' +
+            'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'libelleMcc\', this.value)" ' +
+            'value="' + esc(correction.libelleMcc || '') + '" placeholder="Libellé MCC (optionnel)"></td>' +
+            '<td><select id="corr-' + inputKey + '-type" style="padding:4px" ' +
+            'onchange="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'type\', this.value)"><option value="">—</option>' +
+            '<option value="AC"' + (correction.type === 'AC' ? ' selected' : '') + '>AC</option>' +
+            '<option value="SC"' + (correction.type === 'SC' ? ' selected' : '') + '>SC</option></select></td>' +
+            '<td><input type="number" id="corr-' + inputKey + '-coef" step="0.01" min="0" style="width:80px;padding:4px" ' +
+            'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'coef\', this.value)" ' +
+            'value="' + (correction.coef !== undefined ? correction.coef : '') + '" placeholder="0.00"></td></tr>';
+        }).join('');
+
+        return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) + ' <span class="badge b-SUGGERE">mode manuel</span></h4>' +
+          '<table class="data-table"><thead><tr><th>Épreuve PV</th><th>Libellé MCC</th><th>Type</th><th>Coef</th></tr></thead><tbody>' +
+          examsHtml + '</tbody></table></div>';
       }
+
+      if (g.sansRecalcul) {
+        return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) +
+          ' <span class="badge b-NA">non recalculée</span></h4>' +
+          '<p class="muted">' + esc(g.motif || 'Aucune donnée de recalcul disponible.') + '</p></div>';
+      }
+
+      // Mode existant avec recalcul
       const examsHtml = g.exams.map((e) => {
         const badgeCls = e.statut === 'valide' || e.statut === 'auto' ? 'b-VALIDE' :
           e.statut === 'suggere' ? 'b-SUGGERE' : 'b-NA';
         const badgeLabel = e.statut === 'valide' ? 'validé' :
           e.statut === 'auto' ? 'auto' :
             e.statut === 'suggere' ? 'suggéré' : 'échec';
-        return '<tr>' +
-          '<td>' + esc(e.exPvLibelle) + '</td>' +
+        return '<tr><td>' + esc(e.exPvLibelle) + '</td>' +
           '<td>' + esc(e.exRcLibelle) + '</td>' +
-          '<td><span style="color:' + (e.type === 'SC' ? '#2563eb' : e.type === 'AC' ? '#dc2626' : '#6b7280') + ';font-weight:600">' + esc(e.type) + '</span></td>' +
+          '<td>' + esc(e.type) + '</td>' +
           '<td>' + (e.coef !== null ? fmt(e.coef, 2) : '—') + '</td>' +
           '<td><span class="badge ' + badgeCls + '">' + badgeLabel + '</span>' +
-          (e.estCorrige ? ' <span class="muted" title="Corrigé manuellement">(corrigé)</span>' : '') +
-          '</td>' +
+          (e.estCorrige ? ' (corrigé)' : '') + '</td>' +
           '<td>' +
           (e.statutOriginal === 'suggere' && e.statut !== 'valide'
             ? '<button class="btn small" onclick="validerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Valider</button> ' +
-            '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Corriger</button>'
+            '<button class="btn small" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Corriger</button>'
             : (e.statut === 'valide'
-              ? '<button class="btn small ghost" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Modifier</button>'
+              ? '<button class="btn small" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Modifier</button>'
               : '—')) +
-          '</td>' +
-          '</tr>';
+          '</td></tr>';
       }).join('');
+
       const totalCoefs = g.exams.reduce((sum, e) => sum + (parseFloat(e.coef) || 0), 0);
-      return '<div class="ue-group" style="margin-bottom:24px">' +
-        '<h3 style="margin-bottom:12px">' + esc(g.code) + ' — ' + esc(g.name) + ' <span class="muted" style="font-size:13px">(Σ coef: ' + fmt(totalCoefs, 2) + ')</span></h3>' +
-        '<div class="table-wrap"><table><thead><tr>' +
-        '<th>Épreuve PV</th><th>Épreuve MCC</th><th>Type</th><th>Coef</th><th>Statut</th><th>Actions</th>' +
-        '</tr></thead><tbody>' + examsHtml + '</tbody></table></div>' +
-        '</div>';
+      return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) + ' (Σ coef: ' + fmt(totalCoefs, 2) + ')</h4>' +
+        '<table class="data-table"><thead><tr><th>Épreuve PV</th><th>Épreuve MCC</th><th>Type</th><th>Coef</th><th>Statut</th><th>Actions</th></tr></thead><tbody>' +
+        examsHtml + '</tbody></table></div>';
     }).join('');
 
     return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
@@ -863,11 +927,55 @@
       '</div></section>';
   }
 
+  function enregistrerCorrectionManuelle(ueCode, exPvLibelle) {
+    const key = getAppariementKey(ueCode, exPvLibelle);
+    const inputKey = key.replace(/[^a-zA-Z0-9]/g, '-');
+
+    const libelleInput = document.getElementById('corr-' + inputKey + '-libelle');
+    const typeSelect = document.querySelector('select.manual-correction-input[data-key="' + key + '"]');
+    const coefInput = document.querySelector('input.manual-correction-input[data-key="' + key + '"]');
+
+    if (!appariementsCorrections[key]) {
+      appariementsCorrections[key] = {};
+    }
+
+    if (libelleInput && libelleInput.value.trim()) {
+      appariementsCorrections[key].libelleMcc = libelleInput.value.trim();
+    }
+
+    if (typeSelect && typeSelect.value) {
+      appariementsCorrections[key].type = typeSelect.value;
+    }
+
+    if (coefInput && coefInput.value !== '') {
+      const coef = parseFloat(coefInput.value);
+      if (!isNaN(coef)) {
+        appariementsCorrections[key].coef = coef;
+      }
+    }
+
+    appariementsCorrections[key].statut = 'manuel';
+  }
+
   window.validerAppariement = validerAppariement;
   window.corrigerAppariement = corrigerAppariement;
 
   function exportReferentielAvecCorrections() {
-    if (!hasRecalcul()) return;
+    console.log('=== APPEL DE exportReferentielAvecCorrections ===');
+    // Utiliser les données stockées globalement
+    const manualData = manualAppariementsData;
+    console.log('manualData:', manualData);
+    console.log('Object.keys(manualData):', Object.keys(manualData));
+
+    // Vérifier s'il y a des données manuelles
+    const hasManualInputs = Object.keys(manualData).length > 0;
+
+    if (!hasRecalcul() && !hasManualInputs) {
+      console.log('ARRÊT : pas de données');
+      alert('Aucune donnée à exporter : ni recalcul MCC, ni saisie manuelle.');
+      return;
+    }
+    console.log('CONTINUE : données présentes');
 
     const referentiel = {
       version: 2,
@@ -887,10 +995,7 @@
       return;
     }
 
-    // CORRECTION : couvrir TOUTES les UE du parcours (pas seulement celles du
-    // premier étudiant) — les UE optionnelles (Anglais OU Allemand…) et celles
-    // portées par d'autres étudiants doivent être exportées, sinon cercle
-    // vicieux : non exportée → jamais couverte → jamais appariée.
+    // Couvrir TOUTES les UE du parcours
     DATA.ues.forEach((ue, i) => {
       if (!ue) return;
 
@@ -904,11 +1009,71 @@
         const hasNotes = (u.exams || []).some((ex) => String(ex.raw ?? '').trim() !== '');
         if (hasNotes || rc !== null) { uEtu = u; rcUe = rc; break; }
       }
-      if (!uEtu) return; // aucune trace de cette UE : rien à exporter
+      if (!uEtu) return;
 
+      // Mode manuel : données manuelles présentes OU pas de rcUe
+      const hasManualForUe = manualData[ue.code] && Object.keys(manualData[ue.code]).length > 0;
+      const isManualMode = hasManualForUe || !rcUe || !rcUe.examens || rcUe.examens.length === 0;
+
+      if (isManualMode) {
+        const examsPv = uEtu.exams || [];
+        if (examsPv.length === 0) return;
+
+        const ueEntry = {
+          libelle: ue.name || ue.code,
+          ects: uEtu.credits || null,
+          epreuves: [],
+          appariements: {}
+        };
+
+        for (let j = 0; j < examsPv.length; j++) {
+          const exPv = examsPv[j];
+          const libelle = exPv.name || exPv.code || '—';
+
+          // Essayer plusieurs variantes du libellé pour trouver la correspondance
+          const examLibelleVariants = [
+            libelle,
+            libelle.replace(/ /g, '-'),
+            libelle.replace(/-/g, ' '),
+            libelle.substring(0, 20)
+          ];
+          let manualEx = null;
+          if (manualData[ue.code]) {
+            for (const variant of examLibelleVariants) {
+              if (manualData[ue.code][variant]) {
+                manualEx = manualData[ue.code][variant];
+                break;
+              }
+            }
+          }
+
+          if (manualEx && (manualEx.type || manualEx.libelleMcc)) {
+            ueEntry.epreuves.push({
+              ref: libelle,
+              libelle: manualEx.libelleMcc || libelle,
+              type: manualEx.type || '',
+              coef: manualEx.coef !== undefined ? manualEx.coef : null,
+              origine: 'manuel'
+            });
+
+            ueEntry.appariements[libelle] = {
+              epreuve: libelle,
+              statut: 'valide',
+              noteJury: ''
+            };
+          }
+        }
+
+        if (ueEntry.epreuves.length > 0) {
+          referentiel.ues[ue.code] = ueEntry;
+        }
+        return;
+      }
+
+      // Mode MCC/référentiel
       const isNonAppariee = !!(rcUe && rcUe.appariement && rcUe.appariement.statut === 'non_appariee');
       const hasExamens = !!(rcUe && rcUe.examens && rcUe.examens.length);
-      if (!isNonAppariee && !hasExamens) return; // UE sans notes ni appariement
+      if (!isNonAppariee && !hasExamens) return;
 
       const ueEntry = {
         libelle: ue.name || ue.code,
@@ -948,6 +1113,15 @@
         referentiel.ues[ue.code] = ueEntry;
       }
     });
+
+    console.log('referentiel.ues:', Object.keys(referentiel.ues));
+    console.log('Contenu du référentiel:', JSON.stringify(referentiel, null, 2));
+
+    // Vérifier si le référentiel est vide
+    if (Object.keys(referentiel.ues).length === 0) {
+      alert('Aucune donnée à exporter : le référentiel est vide.');
+      return;
+    }
 
     const blob = new Blob([JSON.stringify(referentiel, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1806,6 +1980,26 @@
   document.getElementById('modalClose').addEventListener('click', () => document.getElementById('modal').classList.add('hidden'));
   document.getElementById('modal').addEventListener('click', (e) => { if (e.target.id === 'modal') document.getElementById('modal').classList.add('hidden'); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('modal').classList.add('hidden'); });
+
+  // Exposer les fonctions nécessaires globalement pour les onclick HTML
+  window.exportReferentielAvecCorrections = exportReferentielAvecCorrections;
+  window.validerAppariement = validerAppariement;
+  window.corrigerAppariement = corrigerAppariement;
+
+  window.updateManualData = function (ueCode, examLibelle, field, value) {
+    if (!manualAppariementsData[ueCode]) manualAppariementsData[ueCode] = {};
+    if (!manualAppariementsData[ueCode][examLibelle]) manualAppariementsData[ueCode][examLibelle] = {};
+
+    if (field === 'type') {
+      manualAppariementsData[ueCode][examLibelle].type = value;
+    } else if (field === 'coef') {
+      const coef = parseFloat(value);
+      if (!isNaN(coef)) {
+        manualAppariementsData[ueCode][examLibelle].coef = coef;
+      }
+    }
+    console.log('manualAppariementsData mis à jour:', manualAppariementsData);
+  };
 
   init();
 })();
