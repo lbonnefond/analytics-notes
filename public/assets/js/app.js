@@ -921,6 +921,9 @@
         examsHtml + '</tbody></table></div>';
     }).join('');
 
+    // Affiche les contrôles globaux UNIQUEMENT si toutes les UE sont en mode manuel
+    const showGlobalControls = ueGroups.length > 0 && ueGroups.every(g => g.modeManuel);
+
     return '<section class="section-collapsible"><div class="section-head"><h2 style="margin:0">Validation des appariements</h2>' +
       '<label style="margin-left:16px;font-size:13px"><input type="checkbox" id="filterSuggestions"' + (showOnlySuggestions ? ' checked' : '') + '> Afficher uniquement les suggestions</label>' +
       (totalSuggere > 0
@@ -929,9 +932,14 @@
       '<button class="btn small ghost section-toggle" data-target="appariements">Masquer</button></div>' +
       '<div id="appariements-content">' +
       '<p class="muted">Total : <b>' + totalAuto + '</b> auto · <b style="color:#d97706">' + totalSuggere + '</b> suggérés · <b style="color:#16a34a">' + totalValide + '</b> validés · <b style="color:#dc2626">' + totalEchec + '</b> échecs · <b style="color:#dc2626;font-weight:700">' + totalNonAppariee + '</b> non appariée(s) · <b>' + totalSansRecalcul + '</b> non recalculée(s)</p>' +
-      '</div>' +
-      '<div style="margin-top:16px;padding:12px;background:#f8fafc;border-radius:8px">' +
-      '<b>Remplissage rapide (toutes les UE) :</b><br>' +
+      (showGlobalControls
+        ? '<div style="margin-top:16px;padding:12px;background:#f8fafc;border-radius:8px">' +
+        '<b>Remplissage rapide (toutes les UE) :</b><br>' +
+        '<label style="margin-top:8px;display:inline-block">Type par défaut : <select id="global-defaut-type" style="padding:4px"><option value="">—</option><option value="AC">AC</option><option value="SC">SC</option></select></label> ' +
+        '<label style="margin-left:16px">Coef par défaut : <input type="number" id="global-defaut-coef" step="0.25" min="0" style="width:80px;padding:4px" placeholder="1.00"></label> ' +
+        '<button class="btn" style="margin-left:16px" onclick="remplirToutGlobal()">Remplir tout</button>' +
+        '</div>'
+        : '') +
       groupsHtml +
       '<div style="margin-top:24px;text-align:center">' +
       (tousValides
@@ -940,9 +948,6 @@
         (totalNonAppariee > 0
           ? ' — et ' + totalNonAppariee + ' UE non appariée(s) à couvrir dans le référentiel.'
           : ' — renseignez tous les types et coefficients.') + '</p>') +
-      '<label style="margin-top:8px;display:inline-block">Type par défaut : <select id="global-defaut-type" style="padding:4px"><option value="">—</option><option value="AC">AC</option><option value="SC">SC</option></select></label> ' +
-      '<label style="margin-left:16px">Coef par défaut : <input type="number" id="global-defaut-coef" step="0.25" min="0" style="width:80px;padding:4px" placeholder="1.00"></label> ' +
-      '<button class="btn" style="margin-left:16px" onclick="remplirToutGlobal()">Remplir tout</button>' +
       '</div>' +
       '</div></section>';
   }
