@@ -116,29 +116,15 @@ try {
 
     [$redouIds, $redouSource] = loadRedoublants($storage);
 
-    // NOUVEAU : lecture du référentiel d'appariement (JSON).
-    // Un JSON rattaché à un parcours ne peut être transmis qu'au parcours
-    // correspondant ; s'il n'y en a qu'un et qu'il est rattaché, on le
-    // charge en cache et on le filtre par parcours dans la boucle.
-    $referentiel = loadReferentiel($storage, $token, $referentielWarnings);
-    $referentielParcours = '';
-    foreach (array_keys($parcoursMapping) as $nomRefJson) {
-        if (strtolower(pathinfo($nomRefJson, PATHINFO_EXTENSION)) === 'json') {
-            $referentielParcours = $parcoursMapping[$nomRefJson] ?? '';
-            if ($referentielParcours !== '') {
-                break;
-            }
-        }
-    }
-
     $groups = [];
     $keys = [];
     $warnings = [];
 
-    // Règle multi-parcours : JSON et MCC sont choisis PAR PARCOURS côté
-    // RecalculPipeline — les DEUX sources sont donc chargées ici. Pour un
-    // parcours donné, le JSON référentiel (clé cohorte.parcours) prime sur
-    // le MCC (filtre par semestre).
+    // Référentiel d'appariement : UN par parcours (clé = code parcours, ex.
+    // "BIO"), chargé ici. Le MCC et le JSON de chaque parcours sont choisis
+    // PAR PARCOURS dans la boucle d'analyse ci-dessous (règle validée
+    // 2026-12-27 : jamais de cross-parcours involontaire).
+    $referentielsParParcours = loadReferentiel($storage, $token, $referentielWarnings, $parcoursMapping);
     $warnings = array_merge($warnings, $referentielWarnings);
     $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
     $mccNoms = $mccNomsGlobal ?? [];
@@ -163,11 +149,11 @@ try {
             }
         }
 
-        // Idem pour le référentiel : seul le JSON du parcours courant prime.
-        $referentielPV = [];
-        if ($referentiel !== [] && $referentielParcours !== '' && $referentielParcours === $parcoursPV) {
-            $referentielPV = $referentiel;
-        }
+        // Un référentiel par parcours : celui du parcours courant prime.
+        // Clé '' (parcours inconnu/non rattaché) : utilisé comme filet
+        // historique si le parcours du PV est inconnu.
+        $referentielPV = $referentielsParParcours[$parcoursPV]
+            ?? ($parcoursPV === '' ? ($referentielsParParcours[''] ?? []) : []);
 
         $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocsPV, $referentielPV);
         @unlink($tmp);
@@ -354,7 +340,7 @@ function loadRedoublants(string $storage): array
     return [[], null];
 }
 
-function loadReferentiel(string $storage, string $token, array &$warnings): array
+function loadReferentiel(string $storage, string $token, array &$warnings, array $parcoursMapping = []): array
 {
     // Le champ s'appelle 'appariementsFiles' et est un tableau (multi-fichiers).
     $f = $_FILES['appariementsFiles'] ?? null;
@@ -362,7 +348,10 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
         return []; // pas de référentiel : comportement historique
     }
 
-    $referentiel = [];
+    // Un référentiel par parcours (clé = code parcours, ex. "BIO").
+    // La clé vide '' = parcours inconnu/non rattaché (comportement historique :
+    // tous les JSON fusionnés ensemble).
+    $referentiels = [];
     $uesIsAssoc = null;   // structure de « ues » du 1er référentiel (true = indexé par code)
     $seenCodes = [];     // code UE => nom du fichier source
     $names = $f['name'];
@@ -400,64 +389,21 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
                 $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
             }
 
-            $ues = $data['ues'];
-            $isAssoc = $ues !== [] && array_keys($ues) !== range(0, count($ues) - 1);
-
-            if ($referentiel === []) {
-                // 1er référentiel : on le garde tel quel (structure de référence).
-                $referentiel = $data;
-                $uesIsAssoc = $isAssoc;
-                foreach ($ues as $k => $ue) {
-                    $code = $isAssoc ? (string) $k : referentielUeCode($ue);
-                    if ($code !== '') {
-                        $seenCodes[$code] = basename((string) $name);
-                    }
-                }
+            // Rattachement : parcours saisi côté front en priorité, sinon clé
+            // « cohorte.parcours » du JSON lui-même.
+            $parcRefFichier = strtoupper(trim((string) ($parcoursMapping[basename((string) $name)] ?? '')));
+            if ($parcRefFichier === '') {
+                $coh = is_array($data['cohorte'] ?? null) ? $data['cohorte'] : [];
+                $parcRefFichier = strtoupper(trim((string) ($coh['parcours'] ?? '')));
+            }
+            $cleRef = $parcRefFichier !== '' ? $parcRefFichier : '';
+            if (!isset($referentiels[$cleRef])) {
+                $referentiels[$cleRef] = $data;
+            } else {
+                $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » ignoré : un référentiel est déjà associé au parcours « ' . ($cleRef !== '' ? $cleRef : 'inconnu') . ' » (version la plus récente conservée — resélectionnez le fichier si ce n\'est pas le bon).';
                 continue;
             }
 
-            // Référentiel(s) suivants : FUSION par code UE.
-            if ($version > (int) ($referentiel['version'] ?? 1)) {
-                $referentiel['version'] = $version;
-            }
-            if ($isAssoc !== $uesIsAssoc) {
-                $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » : structure de « ues » différente (indexé par code vs liste) — fusion best-effort.';
-            }
-
-            if ($uesIsAssoc) {
-                foreach ($ues as $k => $ue) {
-                    $code = $isAssoc ? (string) $k : referentielUeCode($ue);
-                    if ($code !== '') {
-                        if (isset($seenCodes[$code])) {
-                            $warnings[] = 'UE « ' . $code . ' » présente à la fois dans « ' . $seenCodes[$code] . ' » et « ' . basename((string) $name) . ' » — version la plus récente conservée.';
-                        } else {
-                            $seenCodes[$code] = basename((string) $name);
-                        }
-                        $referentiel['ues'][$code] = $ue;
-                    } else {
-                        $referentiel['ues'][$k] = $ue; // clé d'origine si code introuvable
-                    }
-                }
-            } else {
-                foreach ($ues as $ue) {
-                    $code = referentielUeCode($ue);
-                    if ($code !== '') {
-                        if (isset($seenCodes[$code])) {
-                            $warnings[] = 'UE « ' . $code . ' » présente à la fois dans « ' . $seenCodes[$code] . ' » et « ' . basename((string) $name) . ' » — version la plus récente conservée.';
-                            // liste : on remplace l'entrée existante au même code
-                            foreach ($referentiel['ues'] as $j => $existing) {
-                                if (referentielUeCode($existing) === $code) {
-                                    $referentiel['ues'][$j] = $ue;
-                                    break;
-                                }
-                            }
-                            continue;
-                        }
-                        $seenCodes[$code] = basename((string) $name);
-                    }
-                    $referentiel['ues'][] = $ue;
-                }
-            }
         } catch (\JsonException $e) {
             $warnings[] = 'Fichier appariements « ' . basename((string) $name) . ' » : JSON invalide (' . $e->getMessage() . ') — ignoré.';
         } catch (\Throwable $e) {
@@ -467,11 +413,20 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
         }
     }
 
-    if (count($names) > 1) {
-        $warnings[] = count($names) . ' référentiels d\'appariement fusionnés (' . count($seenCodes) . ' codes UE au total).';
+    // Plus de fusion : un référentiel par parcours.
+    $nbCodes = 0;
+    foreach ($referentiels as $ref) {
+        $nbCodes += count($ref['ues'] ?? []);
+    }
+    if (count($referentiels) > 1) {
+        $libelles = [];
+        foreach ($referentiels as $cle => $ref) {
+            $libelles[] = $cle !== '' ? $cle : 'parcours inconnu';
+        }
+        $warnings[] = count($referentiels) . ' référentiels chargés, un par parcours (' . implode(', ', $libelles) . ' — ' . $nbCodes . ' codes UE au total).';
     }
 
-    return $referentiel;
+    return $referentiels;
 }
 
 /** Extrait le code UE d'une entrée de référentiel (best-effort, selon la structure du JSON). */
