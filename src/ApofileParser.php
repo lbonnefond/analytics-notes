@@ -101,6 +101,22 @@ final class ApofileParser
 
         // Recalcul via MCC ou référentiel d'appariement (si fichiers téléversés).
         $recalculs = null;
+
+        // Règle multi-parcours : un JSON référentiel porte un parcours
+        // (clé « cohorte.parcours »). S'il ne correspond pas au parcours de
+        // ce PV (dédit du nom de fichier : APO_PVL2S3CB.xlsx → CB), il est
+        // écarté : ce parcours repart alors en mode MCC — ou sans recalcul
+        // si aucune source ne le couvre.
+        $parcoursPv = strtoupper(trim((string) ($this->meta['fileNameParsed']['parcours'] ?? '')));
+        if ($parcoursPv !== '' && $referentiel !== []) {
+            $cohRef = is_array($referentiel['cohorte'] ?? null) ? $referentiel['cohorte'] : [];
+            $parcRef = strtoupper(trim((string) ($cohRef['parcours'] ?? '')));
+            if ($parcRef !== '' && $parcRef !== $parcoursPv) {
+                $this->warnings[] = 'Référentiel d\'appariement du parcours « ' . $parcRef . ' » ignoré pour ce PV (parcours « ' . $parcoursPv . ' »).';
+                $referentiel = [];
+            }
+        }
+
         if ($mccDocs !== [] || $referentiel !== []) {
             $pipeline = new RecalculPipeline();
 

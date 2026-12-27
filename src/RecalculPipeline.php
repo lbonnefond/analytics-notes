@@ -74,15 +74,50 @@ class RecalculPipeline
             'avertissements' => [],
             'source' => '',         // traçabilité : 'referentiel' | 'mcc' | ''
         ];
-
+        error_log('DIAG recalcul Etudiant : fileName=' . var_export($student['fileName'] ?? null, true) . ' | parsed=' . var_export($student['fileNameParsed'] ?? null, true));
         // ---------- Résolution de la source de référentiel ----------
+        // Règle (multi-parcours) : un JSON référentiel et un MCC sont
+        // choisis PAR PARCOURS, jamais globalement. Un JSON portant un
+        // autre parcours (clé « cohorte.parcours ») ne doit PAS éteindre
+        // le MCC des autres parcours. Le code parcours attendu est déduit
+        // du nom du PV (APO_PVL2S4BIO.xlsx → BIO) quand il n'est pas fourni.
+        $parcoursAttendu = '';
+        if (!empty($student['fileNameParsed']['parcours'])) {
+            $parcoursAttendu = strtoupper(trim((string) $student['fileNameParsed']['parcours']));
+        } elseif (!empty($student['fileName'])) {
+            if (preg_match('/_([A-Za-z]{2,})\.xlsx?$/i', (string) $student['fileName'], $mParc)) {
+                $parcoursAttendu = strtoupper($mParc[1]);
+            }
+        }
+
         $sourceReferentiel = false;
+        $referentielRetenu = [];
         if ($referentiel !== [] && isset($referentiel['ues']) && is_array($referentiel['ues'])) {
-            // Règle validée 2026-12-25 : le référentiel exporté PRIME sur le MCC.
-            $mccDocs = $this->construireMccDocsDuReferentiel($referentiel, $resultat['avertissements']);
-            $sourceReferentiel = true;
+            $cohRef = is_array($referentiel['cohorte'] ?? null) ? $referentiel['cohorte'] : [];
+            $parcRef = strtoupper(trim((string) ($cohRef['parcours'] ?? '')));
+            if ($parcoursAttendu === '' || $parcRef === '' || $parcRef === $parcoursAttendu) {
+                // JSON compatible avec ce parcours → il prime sur le MCC.
+                $referentielRetenu = $referentiel;
+                $sourceReferentiel = true;
+            } else {
+                $resultat['avertissements'][] = sprintf(
+                    'Référentiel d\'appariement du parcours « %s » ignoré pour le parcours « %s ».',
+                    $parcRef,
+                    $parcoursAttendu
+                );
+            }
+        }
+
+        if ($sourceReferentiel) {
+            $mccDocs = $this->construireMccDocsDuReferentiel($referentielRetenu, $resultat['avertissements']);
             $resultat['source'] = 'referentiel';
+            // À partir d'ici, seul le référentiel retenu est visible du pipeline.
+            $referentiel = $referentielRetenu;
         } else {
+            // JSON absent ou d'un autre parcours : on vide le référentiel pour
+            // que ce parcours reparte entièrement en mode MCC (sans quoi les
+            // UE sont déclarées « absentes du référentiel » et bloquées).
+            $referentiel = [];
             $resultat['source'] = 'mcc';
         }
 

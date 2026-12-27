@@ -103,20 +103,18 @@ try {
 
     // NOUVEAU : lecture du référentiel d'appariement (JSON)
     $referentiel = loadReferentiel($storage, $token, $referentielWarnings);
-    
+
     $groups = [];
     $keys = [];
     $warnings = [];
 
-    // Si un référentiel est présent, il PRIME sur le MCC (règle validée 2026-12-25).
-    if ($referentiel !== []) {
-        $warnings = array_merge($warnings, $referentielWarnings);
-        $warnings[] = 'Recalcul via référentiel d\'appariement (session antérieure) — MCC ignoré.';
-        // Le MCC n'est pas chargé si le référentiel est présent.
-    } else {
-        $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
-        $warnings = array_merge($warnings, $mccWarnings);
-    }
+    // Règle multi-parcours : JSON et MCC sont choisis PAR PARCOURS côté
+    // RecalculPipeline — les DEUX sources sont donc chargées ici. Pour un
+    // parcours donné, le JSON référentiel (clé cohorte.parcours) prime sur
+    // le MCC (filtre par semestre).
+    $warnings = array_merge($warnings, $referentielWarnings);
+    $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
+    $warnings = array_merge($warnings, $mccWarnings);
 
     foreach ($groupFiles as $tmp => $orig) {
         $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs, $referentiel);
@@ -307,9 +305,9 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
     }
 
     $referentiel = [];
-    $uesIsAssoc  = null;   // structure de « ues » du 1er référentiel (true = indexé par code)
-    $seenCodes   = [];     // code UE => nom du fichier source
-    $names       = $f['name'];
+    $uesIsAssoc = null;   // structure de « ues » du 1er référentiel (true = indexé par code)
+    $seenCodes = [];     // code UE => nom du fichier source
+    $names = $f['name'];
 
     foreach ($names as $i => $name) {
         if (($f['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -344,13 +342,13 @@ function loadReferentiel(string $storage, string $token, array &$warnings): arra
                 $warnings[] = 'Référentiel « ' . basename((string) $name) . ' » en version ' . $version . ' (attendu 1 ou 2) — traitement best-effort.';
             }
 
-            $ues     = $data['ues'];
+            $ues = $data['ues'];
             $isAssoc = $ues !== [] && array_keys($ues) !== range(0, count($ues) - 1);
 
             if ($referentiel === []) {
                 // 1er référentiel : on le garde tel quel (structure de référence).
                 $referentiel = $data;
-                $uesIsAssoc  = $isAssoc;
+                $uesIsAssoc = $isAssoc;
                 foreach ($ues as $k => $ue) {
                     $code = $isAssoc ? (string) $k : referentielUeCode($ue);
                     if ($code !== '') {
