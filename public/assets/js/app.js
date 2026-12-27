@@ -749,6 +749,7 @@
           name: ue.name || ue.code,
           sansRecalcul: true,
           modeManuel: true,
+          modeAppariement: '',
           exams: []
         };
 
@@ -784,6 +785,7 @@
           code: ue.code,
           name: ue.name || ue.code,
           nonAppariee: true,
+          modeAppariement: '',
           diagnostics: rUe.appariement.diagnostics || [],
           exams: []
         });
@@ -791,13 +793,18 @@
       }
 
       if (!rUe.examens) continue;
-
       const examsPv = uEtu.exams || [];
       const examsRc = rUe.examens;
+      // Mode d'appariement UE (code vs intitulé) : clé posée par
+      // RecalculPipeline sur chaque UE recalculée.
+      const modeAppariement = (rUe.mode_appariement === 'code' || rUe.mode_appariement === 'intitule')
+        ? rUe.mode_appariement
+        : '';
       const ueGroup = {
         code: ue.code,
         name: ue.name || ue.code,
         nonAppariee: false,
+        modeAppariement: modeAppariement,
         exams: []
       };
 
@@ -916,7 +923,12 @@
       }).join('');
 
       const totalCoefs = g.exams.reduce((sum, e) => sum + (parseFloat(e.coef) || 0), 0);
-      return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) + ' (Σ coef: ' + fmt(totalCoefs, 2) + ')</h4>' +
+      const badgeMode = g.modeAppariement === 'code'
+        ? ' <span class="badge b-VALIDE">appariée par code</span>'
+        : (g.modeAppariement === 'intitule'
+          ? ' <span class="badge b-SUGGERE">appariée par intitulé — codes différents, à vérifier</span>'
+          : '');
+      return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) + badgeMode + ' (Σ coef: ' + fmt(totalCoefs, 2) + ')</h4>' +
         '<table class="data-table"><thead><tr><th>Épreuve PV</th><th>Épreuve MCC</th><th>Type</th><th>Coef</th><th>Statut</th><th>Actions</th></tr></thead><tbody>' +
         examsHtml + '</tbody></table></div>';
     }).join('');

@@ -190,6 +190,13 @@ class RecalculPipeline
             }
             $mccUe = $app['mcc'];
 
+            // Mode d'appariement UE (code vs intitulé) : tracé explicitement
+            // sur le résultat de l'UE — consommé par la tuile d'appariement
+            // (app.js, badge « appariée par code / par intitulé »).
+            $codePvUe = strtoupper(trim((string) ($uePv['code'] ?? '')));
+            $codeMccUe = strtoupper(trim((string) ($mccUe->code ?? '')));
+            $modeAppariementUe = ($codePvUe !== '' && $codePvUe === $codeMccUe) ? 'code' : 'intitule';
+
             // Contrat NoteRecalculator
             $examensPv = [];
             $appariements = [];
@@ -251,6 +258,8 @@ class RecalculPipeline
                 );
             }
 
+            // Trace du mode d'appariement UE (code vs intitulé).
+            $r['mode_appariement'] = $modeAppariementUe;
             $resultat['ues'][$i] = $r;
             $resultat['avertissements'] = array_merge(
                 $resultat['avertissements'],
@@ -530,6 +539,21 @@ class RecalculPipeline
             $mccUes
         );
         if ($r['mcc'] !== null) {
+            // Trace du mode d'appariement UE : le code a-t-il réellement
+            // servi, ou le match est-il venu du libellé (codes UE changés
+            // d'une année à l'autre) ? Consommé par la tuile d'appariement
+            // (app.js, badge « appariée par code / par intitulé »).
+            $diags = $r['diagnostics'] ?? [];
+            $codePv = strtoupper(trim((string) ($uePv['code'] ?? '')));
+            $codeMcc = strtoupper(trim((string) ($r['mcc']->code ?? '')));
+            if ($codePv !== '' && $codePv === $codeMcc) {
+                $diags[] = 'Mode d\'appariement UE : par code (' . $codePv . ').';
+            } else {
+                $diags[] = 'Mode d\'appariement UE : par intitulé (PV « '
+                    . ($codePv !== '' ? $codePv : '?') . ' » ≠ MCC « '
+                    . ($codeMcc !== '' ? $codeMcc : '?') . ' ») — à vérifier.';
+            }
+            $r['diagnostics'] = $diags;
             return $r;
         }
 
@@ -551,16 +575,21 @@ class RecalculPipeline
             }
         }
         if ($best !== null && $bestScore >= 0.75) {
+            $diags = $r['diagnostics'] ?? [];
+            $diags[] = 'Mode d\'appariement UE : par intitulé (similarité '
+                . number_format($bestScore, 2, ',', '') . ', PV « '
+                . (string) ($uePv['code'] ?? '?') . ' » ≠ MCC « '
+                . (string) ($best->code ?? '?') . ' ») — à vérifier.';
             return [
                 'mcc' => $best,
                 'statut' => MccMatcher::STATUT_SUGGERE,
-                'diagnostics' => [
+                'diagnostics' => array_merge($diags, [
                     sprintf(
                         'Apparié par similarité de libellé (%.2f) — à valider par le jury %s',
                         $bestScore,
                         $suffixeSource
                     )
-                ],
+                ]),
             ];
         }
 
