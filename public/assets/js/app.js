@@ -780,15 +780,34 @@
 
       // Code existant pour le mode MCC/référentiel...
       if (rUe.appariement && rUe.appariement.statut === 'non_appariee') {
+        // UE non appariée : traitée comme un groupe MANUAL — les épreuves
+        // du PV restent éditables (type / coef via manualAppariementsData),
+        // et le référentiel exporté les couvrira comme les autres UE manuelles.
         totalNonAppariee++;
-        ueGroups.push({
+        const examsPvNA = uEtu.exams || [];
+        const ueGroupNA = {
           code: ue.code,
           name: ue.name || ue.code,
           nonAppariee: true,
-          modeAppariement: '',
+          modeManuel: true,
           diagnostics: rUe.appariement.diagnostics || [],
           exams: []
-        });
+        };
+        for (let k = 0; k < examsPvNA.length; k++) {
+          const exPvNA = examsPvNA[k] || {};
+          const libelleNA = exPvNA.name || exPvNA.code || '—';
+          ueGroupNA.exams.push({
+            exPvLibelle: libelleNA,
+            exRcLibelle: '—',
+            type: '',
+            coef: null,
+            statut: 'manuel',
+            statutOriginal: 'non_appariee',
+            estCorrige: false,
+            modeManuel: true
+          });
+        }
+        ueGroups.push(ueGroupNA);
         continue;
       }
 
@@ -844,7 +863,6 @@
 
     // Vérifier que TOUTES les UE ont des appariements complets (pas juste valides)
     const toutesUesCompletes = ueGroups.every((g) => {
-      if (g.nonAppariee) return false;
       if (g.modeManuel) {
         // En mode manuel, vérifier dans manualAppariementsData
         const ueManualData = manualAppariementsData[g.code];
@@ -857,15 +875,46 @@
       // En mode MCC, vérifier que toutes les épreuves sont validées ou auto
       return g.exams.every((e) => e.statut === 'valide' || e.statut === 'auto');
     });
-    const tousValides = totalNonAppariee === 0 && toutesUesCompletes;
+    // Une UE non appariée mais rendue en mode manuel (patch 10) est
+    // « couverte » dès que toutes ses épreuves ont type + coef : sa
+    // complétude est déjà évaluée par toutesUesCompletes. totalNonAppariee
+    // ne doit donc compter que les UE non appariées NON éditables (filet).
+    const nonApparieesNonEditees = ueGroups.filter((g) => g.nonAppariee && !g.modeManuel).length;
+    const tousValides = nonApparieesNonEditees === 0 && toutesUesCompletes;
 
     const groupsHtml = ueGroups.map((g) => {
-      if (g.nonAppariee) {
+      if (g.nonAppariee && !g.modeManuel) {
+        // Cas théorique plus jamais atteint depuis le patch 10 (les UE non
+        // appariées sont rendues en mode manuel ci-dessous) — gardé en filet.
         return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) +
           ' <span class="badge b-NA">non appariée</span></h4>' +
           '<p class="muted">' + (g.diagnostics.length
             ? esc(g.diagnostics.join(' · '))
             : 'UE absente du référentiel / du MCC — parcours non couvert.') + '</p></div>';
+      }
+      if (g.nonAppariee && g.modeManuel) {
+        // UE non appariée mais éditable : mêmes champs que le mode manuel,
+        // avec le diagnostic en préavis.
+        const examsHtmlNA = g.exams.map((e) => {
+          const manualData = manualAppariementsData[g.code]?.[e.exPvLibelle] || {};
+          const inputKey = getAppariementKey(g.code, e.exPvLibelle).replace(/[^a-zA-Z0-9]/g, '-');
+          return '<tr><td>' + esc(e.exPvLibelle) + '</td>' +
+            '<td><input type="text" id="corr-' + inputKey + '-libelle" style="width:100%;padding:4px" ' +
+            'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'libelleMcc\', this.value)" ' +
+            'value="' + esc(manualData.libelleMcc || '') + '" placeholder="Libellé MCC (optionnel)"></td>' +
+            '<td><select id="corr-' + inputKey + '-type" style="padding:4px" ' +
+            'onchange="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'type\', this.value)"><option value="">—</option>' +
+            '<option value="AC"' + (manualData.type === 'AC' ? ' selected' : '') + '>AC</option>' +
+            '<option value="SC"' + (manualData.type === 'SC' ? ' selected' : '') + '>SC</option></select></td>' +
+            '<td><input type="number" id="corr-' + inputKey + '-coef" step="0.01" min="0" style="width:80px;padding:4px" ' +
+            'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'coef\', this.value)" ' +
+            'value="' + (manualData.coef !== undefined ? manualData.coef : '') + '" placeholder="0.00"></td></tr>';
+        }).join('');
+        return '<div style="margin:16px 0"><h4>' + esc(g.code) + ' — ' + esc(g.name) +
+          ' <span class="badge b-NA">non appariée</span> <span class="badge b-SUGGERE">saisie manuelle</span></h4>' +
+          (g.diagnostics.length ? '<p class="muted">' + esc(g.diagnostics.join(' · ')) + '</p>' : '') +
+          '<table class="data-table"><thead><tr><th>Épreuve PV</th><th>Libellé MCC</th><th>Type</th><th>Coef</th></tr></thead><tbody>' +
+          examsHtmlNA + '</tbody></table></div>';
       }
 
       // Mode manuel : afficher des champs de saisie
@@ -913,7 +962,7 @@
           '<td><span class="badge ' + badgeCls + '">' + badgeLabel + '</span>' +
           (e.estCorrige ? ' (corrigé)' : '') + '</td>' +
           '<td>' +
-          (e.statutOriginal === 'suggere' && e.statut !== 'valide'
+          ((e.statutOriginal === 'suggere' || e.statutOriginal === 'echec') && e.statut !== 'valide'
             ? '<button class="btn small" onclick="validerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Valider</button> ' +
             '<button class="btn small" onclick="corrigerAppariement(\'' + esc(g.code).replace(/'/g, "\\'") + '\', \'' + esc(e.exPvLibelle).replace(/'/g, "\\'") + '\')">Corriger</button>'
             : (e.statut === 'valide'
@@ -957,8 +1006,8 @@
       (tousValides
         ? '<button class="btn" id="exportAppariementsFinal">📋 Exporter le référentiel d\'appariement</button>'
         : '<p class="muted">⚠ Export disponible une fois que toutes les UE sont complètes' +
-        (totalNonAppariee > 0
-          ? ' — et ' + totalNonAppariee + ' UE non appariée(s) à couvrir dans le référentiel.'
+        (nonApparieesNonEditees > 0
+          ? ' — et ' + nonApparieesNonEditees + ' UE non appariée(s) à couvrir dans le référentiel.'
           : ' — renseignez tous les types et coefficients.') + '</p>') +
       '</div>' +
       '</div></section>';
@@ -1048,9 +1097,12 @@
       }
       if (!uEtu) return;
 
-      // Mode manuel : données manuelles présentes OU pas de rcUe
+      // Mode manuel : données manuelles présentes OU pas de rcUe OU UE
+      // non appariée (le référentiel exporté couvrira alors ses épreuves
+      // saisies à la place du MCC).
+      const estNonAppariee = !!(rcUe && rcUe.appariement && rcUe.appariement.statut === 'non_appariee');
       const hasManualForUe = manualData[ue.code] && Object.keys(manualData[ue.code]).length > 0;
-      const isManualMode = hasManualForUe || !rcUe || !rcUe.examens || rcUe.examens.length === 0;
+      const isManualMode = hasManualForUe || !rcUe || !rcUe.examens || rcUe.examens.length === 0 || estNonAppariee;
 
       if (isManualMode) {
         const examsPv = uEtu.exams || [];
