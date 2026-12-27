@@ -32,6 +32,21 @@ if (count($names) < 2) {
     fail('Le mode multi-parcours nécessite au moins 2 fichiers.');
 }
 
+// Rattachement parcours des MCC et JSON (sélection front, obligatoire
+// depuis le patch du 2027-12-27 côté index.php). Clé = nom de fichier,
+// valeur = code parcours (ex. "BIO").
+$parcoursMapping = [];
+$fm = $_POST['fichiers_parcours'] ?? [];
+if (is_array($fm)) {
+    foreach ($fm as $nomFichier => $parcours) {
+        $nomFichier = basename((string) $nomFichier);
+        $parcours = strtoupper(trim((string) $parcours));
+        if ($nomFichier !== '' && preg_match('/^[A-Z]{2,}$/', $parcours)) {
+            $parcoursMapping[$nomFichier] = $parcours;
+        }
+    }
+}
+
 /* ⬅ NOUVEAU — REJET PRÉCOCE : tous les fichiers doivent être du même
    niveau/semestre (même regex qu'ApofileParser::parseFileNameMeta).
    Le fichier hétérogène est refusé AVANT tout parsing, avec un message
@@ -101,8 +116,20 @@ try {
 
     [$redouIds, $redouSource] = loadRedoublants($storage);
 
-    // NOUVEAU : lecture du référentiel d'appariement (JSON)
+    // NOUVEAU : lecture du référentiel d'appariement (JSON).
+    // Un JSON rattaché à un parcours ne peut être transmis qu'au parcours
+    // correspondant ; s'il n'y en a qu'un et qu'il est rattaché, on le
+    // charge en cache et on le filtre par parcours dans la boucle.
     $referentiel = loadReferentiel($storage, $token, $referentielWarnings);
+    $referentielParcours = '';
+    foreach (array_keys($parcoursMapping) as $nomRefJson) {
+        if (strtolower(pathinfo($nomRefJson, PATHINFO_EXTENSION)) === 'json') {
+            $referentielParcours = $parcoursMapping[$nomRefJson] ?? '';
+            if ($referentielParcours !== '') {
+                break;
+            }
+        }
+    }
 
     $groups = [];
     $keys = [];
@@ -114,10 +141,35 @@ try {
     // le MCC (filtre par semestre).
     $warnings = array_merge($warnings, $referentielWarnings);
     $mccDocs = loadMccDocs($storage, $token, $mccWarnings);
+    $mccNoms = $mccNomsGlobal ?? [];
     $warnings = array_merge($warnings, $mccWarnings);
 
     foreach ($groupFiles as $tmp => $orig) {
-        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocs, $referentiel);
+        // Parcours de ce PV (APO_PVL2S3BIO.xlsx → BIO), même regex que le
+        // rejet précoce et que parseFileNameMeta.
+        $parcoursPV = '';
+        if (preg_match('/(L\d{1,2})\s*(S\d{1,2})\s*([A-Z]{2,})/i', $orig, $mPV)) {
+            $parcoursPV = strtoupper($mPV[3]);
+        }
+
+        // Un MCC ne sert qu'au parcours auquel il a été rattaché côté front
+        // (règle validée 2026-12-27 : jamais de cross-parcours involontaire,
+        // les UE communes portant des codes différents VI1DCUBB vs VI47CUBB).
+        $mccDocsPV = [];
+        foreach ($mccDocs as $di => $doc) {
+            $nomMcc = $mccNoms[$di] ?? '';
+            if (isset($parcoursMapping[$nomMcc]) && $parcoursMapping[$nomMcc] === $parcoursPV) {
+                $mccDocsPV[] = $doc;
+            }
+        }
+
+        // Idem pour le référentiel : seul le JSON du parcours courant prime.
+        $referentielPV = [];
+        if ($referentiel !== [] && $referentielParcours !== '' && $referentielParcours === $parcoursPV) {
+            $referentielPV = $referentiel;
+        }
+
+        $analysis = ApofileParser::fromFile($tmp, $orig)->analyze($redouIds, $mccDocsPV, $referentielPV);
         @unlink($tmp);
 
         $fn = $analysis['meta']['fileNameParsed'] ?? null;
@@ -232,6 +284,7 @@ function loadMccDocs(string $storage, string $token, array &$warnings): array
     }
 
     $docs = [];
+    $nomsMcc = [];
     $names = $f['name'];
     foreach ($names as $i => $name) {
         if (($f['error'][$i] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -249,12 +302,17 @@ function loadMccDocs(string $storage, string $token, array &$warnings): array
                 $warnings[] = 'MCC « ' . basename((string) $name) . ' » : ' . $w;
             }
             $docs[] = $doc;
+            $nomsMcc[] = basename((string) $name);
         } catch (\Throwable $e) {
             $warnings[] = 'MCC « ' . basename((string) $name) . ' » : lecture impossible (' . $e->getMessage() . ') — ignoré.';
         } finally {
             @unlink($tmp);
         }
     }
+    // Noms d'origine alignés sur $docs (index parallèle) : sert au
+    // rattachement par parcours dans la boucle d'analyse.
+    global $mccNomsGlobal;
+    $mccNomsGlobal = $nomsMcc;
     return $docs;
 }
 
