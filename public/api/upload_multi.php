@@ -90,7 +90,6 @@ $token = bin2hex(random_bytes(16));
 $groupFiles = [];
 
 // NOUVEAU : référentiel d'appariement optionnel (export d'une session antérieure)
-$referentiel = [];
 $referentielWarnings = [];
 
 // MCC optionnels : parsés UNE fois (valables pour tous les parcours du lot,

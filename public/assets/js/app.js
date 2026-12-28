@@ -1415,7 +1415,13 @@
 
   function absencesHtml() {
     const list = DATA.absences || [];
-    const cnt = (v) => '<td' + (Number(v) === 1 ? ' style="color:#dc2626;font-weight:700"' : '') + '>' + v + '</td>';
+    // Coloration par nombre d'absences : 1 vert, 2 bleu, 3 orange, 4 violet, 5+ rouge.
+    const ABS_COLORS = ['#16a34a', '#2563eb', '#d97706', '#7c3aed', '#dc2626'];
+    const cnt = (v) => {
+      const n = Number(v) || 0;
+      const color = n === 0 ? '' : (n >= 5 ? ABS_COLORS[4] : ABS_COLORS[n - 1]);
+      return '<td' + (color ? ' style="color:' + color + ';font-weight:700"' : '') + '>' + v + '</td>';
+    };
     const rows = list.map((r) =>
       '<tr class="clickable student-row" data-id="' + esc(r.id) + '" data-nom="' + esc(r.nom) + '" data-prenom="' + esc(r.prenom) + '">' +
       '<td class="mono">' + esc(r.id) + '</td><td>' + esc(r.nom) + '</td><td>' + esc(r.prenom) + '</td>' +
