@@ -902,7 +902,8 @@
             '<td><input type="text" id="corr-' + inputKey + '-libelle" style="width:100%;padding:4px" ' +
             'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'libelleMcc\', this.value)" ' +
             'value="' + esc(manualData.libelleMcc || '') + '" placeholder="Libellé MCC (optionnel)"></td>' +
-            '<td><select id="corr-' + inputKey + '-type" style="padding:4px" ' +
+            '<td><select id="corr-' + inputKey + '-type" style="padding:4px;color:' +
+            (manualData.type === 'SC' ? '#2563eb' : manualData.type === 'AC' ? '#dc2626' : '#1c2430') + ';font-weight:700" ' +
             'onchange="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'type\', this.value)"><option value="">—</option>' +
             '<option value="AC"' + (manualData.type === 'AC' ? ' selected' : '') + '>AC</option>' +
             '<option value="SC"' + (manualData.type === 'SC' ? ' selected' : '') + '>SC</option></select></td>' +
@@ -928,7 +929,8 @@
             '<td><input type="text" id="corr-' + inputKey + '-libelle" style="width:100%;padding:4px" ' +
             'oninput="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'libelleMcc\', this.value)" ' +
             'value="' + esc(correction.libelleMcc || '') + '" placeholder="Libellé MCC (optionnel)"></td>' +
-            '<td><select id="corr-' + inputKey + '-type" style="padding:4px" ' +
+            '<td><select id="corr-' + inputKey + '-type" style="padding:4px;color:' +
+            (correction.type === 'SC' ? '#2563eb' : correction.type === 'AC' ? '#dc2626' : '#1c2430') + ';font-weight:700" ' +
             'onchange="updateManualData(\'' + esc(g.code) + '\', \'' + esc(e.exPvLibelle) + '\', \'type\', this.value)"><option value="">—</option>' +
             '<option value="AC"' + (correction.type === 'AC' ? ' selected' : '') + '>AC</option>' +
             '<option value="SC"' + (correction.type === 'SC' ? ' selected' : '') + '>SC</option></select></td>' +
@@ -955,9 +957,10 @@
         const badgeLabel = e.statut === 'valide' ? 'validé' :
           e.statut === 'auto' ? 'auto' :
             e.statut === 'suggere' ? 'suggéré' : 'échec';
+        const typeColorApp = e.type === 'SC' ? '#2563eb' : e.type === 'AC' ? '#dc2626' : '';
         return '<tr><td>' + esc(e.exPvLibelle) + '</td>' +
           '<td>' + esc(e.exRcLibelle) + '</td>' +
-          '<td>' + esc(e.type) + '</td>' +
+          '<td>' + (typeColorApp ? '<span style="color:' + typeColorApp + ';font-weight:700">' + esc(e.type) + '</span>' : esc(e.type)) + '</td>' +
           '<td>' + (e.coef !== null ? fmt(e.coef, 2) : '—') + '</td>' +
           '<td><span class="badge ' + badgeCls + '">' + badgeLabel + '</span>' +
           (e.estCorrige ? ' (corrigé)' : '') + '</td>' +
@@ -1472,7 +1475,35 @@
     const subjects = DATA.ues || [];
     if (!subjects.length) return '';
 
-    const rows = subjects.map((subj) => {
+    // Type d'épreuve (AC/SC) connu via MCC/référentiel (recalculs) ou saisie
+    // manuelle — affiché uniquement lorsqu'il est disponible.
+    const rcAll = (DATA.recalculs && Array.isArray(DATA.recalculs)) ? DATA.recalculs : [];
+    function typeEpreuveConnue(ueIdx, exPvLibelle) {
+      // 1) Recalculs : première entrée qui porte cette UE avec des examens.
+      for (let i = 0; i < rcAll.length; i++) {
+        const rc = rcAll[i];
+        if (!rc || !Array.isArray(rc.ues)) continue;
+        const rUe = rc.ues[ueIdx];
+        if (!rUe || !rUe.examens) continue;
+        for (const ex of rUe.examens) {
+          if (ex && ex.libelle && ex.type &&
+            ex.libelle === exPvLibelle) {
+            return ex.type;
+          }
+        }
+        // Fallback positionnel : le libellé du PV est tronqué, on ne peut
+        // pas comparer — on s'en tient à la correspondance par libellé.
+      }
+      // 2) Saisie manuelle.
+      const man = manualAppariementsData ? (manualAppariementsData[subjects[ueIdx] ? subjects[ueIdx].code : ''] || {}) : {};
+      for (const [lib, data] of Object.entries(man)) {
+        if (data && data.type && lib === exPvLibelle) return data.type;
+      }
+      return '';
+    }
+    const typeColor = (t) => (t === 'SC' ? '#2563eb' : t === 'AC' ? '#dc2626' : '');
+
+    const rows = subjects.map((subj, ueIdx) => {
       const examMap = {};
       (subj.exams || []).forEach((ex, idx) => {
         const key = ex.name || ex.code || ('Épreuve ' + (idx + 1));
@@ -1485,12 +1516,20 @@
         });
       });
       const examBlocks = Object.values(examMap).map((c) => {
+        // Couleur par code : ABJ vert, ABI orange, DIS violet.
+        const ABJ_COLOR = '#16a34a';
+        const ABI_COLOR = '#d97706';
+        const DIS_COLOR = '#7c3aed';
         const parts = [];
-        if (c.DIS) parts.push('DIS ' + c.DIS);
-        if (c.ABI) parts.push('ABI ' + c.ABI);
-        if (c.ABJ) parts.push('ABJ ' + c.ABJ);
+        if (c.DIS) parts.push('<span style="color:' + DIS_COLOR + ';font-weight:600">DIS ' + c.DIS + '</span>');
+        if (c.ABI) parts.push('<span style="color:' + ABI_COLOR + ';font-weight:600">ABI ' + c.ABI + '</span>');
+        if (c.ABJ) parts.push('<span style="color:' + ABJ_COLOR + ';font-weight:600">ABJ ' + c.ABJ + '</span>');
         const has = parts.length > 0;
-        return '<div class="exam-abs-block"><div class="exam-abs-name">' + esc(c.display) + '</div>' +
+        const type = typeEpreuveConnue(ueIdx, c.display);
+        const typeHtml = type
+          ? ' <span style="color:' + typeColor(type) + ';font-weight:700">(' + esc(type) + ')</span>'
+          : '';
+        return '<div class="exam-abs-block"><div class="exam-abs-name">' + esc(c.display) + typeHtml + '</div>' +
           '<div class="' + (has ? 'exam-abs-yes' : 'exam-abs-no') + '">' + (has ? parts.join(' · ') : 'aucune absence') + '</div></div>';
       }).join('');
       return '<tr><td>' + esc(subj.name || subj.code) + '</td>' +
