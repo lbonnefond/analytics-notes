@@ -1758,6 +1758,244 @@
     return codes;
   }
 
+  /* ---------- simulateur de modifications jury (front, sessionStorage) ----------
+   * Aligné sur src/NoteRecalculator.php (règles ECI + arbitrages confirmés) :
+   *  - note saisie → la mention d'origine s'efface, la note prime ;
+   *  - SC : ABI → 0/20 compté ; ABJ → épreuve retirée ;
+   *  - AC : ABI → DEF ; ABJ → DEF par défaut (décision jury hors périmètre
+   *    du simulateur : pour simuler une dispense, mettre DIS ou une note) ;
+   *  - DIS (normalisé 'vide' par le parser) → épreuve exclue ;
+   *  - toutes épreuves en absence sans aucune note → DEF UE ;
+   *  - note unique résiduale → DEF UE (moyenne non calculable) ;
+   *  - moyenne UE = Σ(note×coef)/Σcoef ; DEF dans une UE → semestre DEF sans moyenne ;
+   *  - ECTS de l'UE = Σ coef_mcc de ses épreuves (règle faculté) ;
+   *    moyenne semestre = Σ(moy UE×ECTS)/ΣECTS ;
+   *  - « valider UE » → points ajoutés à l'épreuve notée la plus basse pour
+   *    atteindre exactement 10/20 de moyenne UE (uniquement si ≥ 2 notes).
+   * Overrides : simuOverrides[studentIdx][ueIdx] = { examens: {examIdx: {note}|{mention}}, validerUe: bool } */
+  let simuOverrides = {};
+  try {
+    const savedSimu = sessionStorage.getItem('apoSimuOverrides');
+    if (savedSimu) simuOverrides = JSON.parse(savedSimu);
+  } catch (e) { /* ignoré */ }
+  function saveSimuOverrides() {
+    try { sessionStorage.setItem('apoSimuOverrides', JSON.stringify(simuOverrides)); } catch (e) { /* ignoré */ }
+  }
+  function simuAt(studentIdx, ueIdx) {
+    return (simuOverrides[studentIdx] && simuOverrides[studentIdx][ueIdx]) || null;
+  }
+  function setSimu(studentIdx, ueIdx, patch) {
+    if (!simuOverrides[studentIdx]) simuOverrides[studentIdx] = {};
+    simuOverrides[studentIdx][ueIdx] = Object.assign({}, simuOverrides[studentIdx][ueIdx], patch);
+    saveSimuOverrides();
+  }
+  function clearSimu(studentIdx) {
+    delete simuOverrides[studentIdx];
+    saveSimuOverrides();
+  }
+
+  /**
+   * Recalcul simulé d'un étudiant (règles NoteRecalculator.php, en front).
+   * @param {number} studentIdx index dans DATA.students
+   * @returns {object|null} { ues: [parallèle à students[i].ues : null ou
+   *   {moyenne, statut, defaut, ueDef, ects, modifiees:[…]}],
+   *   semestre: {statut, moyenne} }
+   */
+  function simulateStudent(studentIdx) {
+    const s = (DATA.students || [])[studentIdx];
+    if (!s) return null;
+    const rc = recalculAt(studentIdx);
+    const rcUes = (rc && Array.isArray(rc.ues)) ? rc.ues : [];
+    const uesPv = s.ues || [];
+
+    const out = { ues: [], semestre: null };
+    let somC = 0, somN = 0, ueManquantes = 0, semDef = false;
+
+    for (let k = 0; k < uesPv.length; k++) {
+      const up = uesPv[k];
+      const r = rcUes[k] || null;
+      const ov = simuAt(studentIdx, k);
+
+      // UE non recalculée (session précédente, non appariée, vide) :
+      // note/résultat du PV conservés — pas de simulation possible.
+      if (!r || !Array.isArray(r.examens) || r.examens.length === 0) {
+        out.ues.push({ moyenne: up.note, statut: up.resultat || null, simulee: false });
+        continue;
+      }
+
+      // Copie des épreuves du serveur + application des overrides.
+      const exams = r.examens.map((ex) => Object.assign({}, ex));
+      let modifiees = [];
+      if (ov && ov.examens) {
+        for (const [idxStr, patch] of Object.entries(ov.examens)) {
+          const idx = Number(idxStr);
+          if (!exams[idx]) continue;
+          if (patch.note !== undefined && patch.note !== null && patch.note !== '') {
+            // Note saisie : la mention d'origine s'efface, la note prime.
+            exams[idx].note_recalc = Number(patch.note);
+            exams[idx].statut_pv = 'note';
+            exams[idx]._simulee = 'note';
+            modifiees.push({ examIdx: idx, libelle: exams[idx].libelle, action: 'note', valeur: Number(patch.note) });
+          } else if (patch.mention) {
+            // Mention saisie (ABI / ABJ / DIS).
+            exams[idx]._simulee = String(patch.mention).toUpperCase();
+            modifiees.push({ examIdx: idx, libelle: exams[idx].libelle, action: 'mention', valeur: exams[idx]._simulee });
+          }
+        }
+      }
+
+      // ---- Règles NoteRecalculator.php, épreuve par épreuve ----
+      const notes = [];
+      let enDEF = false;
+      let nNotes = 0;
+      let nAbseences = 0;
+      for (const ex of exams) {
+        const type = String(ex.type || '').toUpperCase();
+        const coef = (ex.coef_mcc !== null && ex.coef_mcc !== undefined) ? Number(ex.coef_mcc) : 1.0;
+        let statut = String(ex._simulee !== undefined ? ex._simulee : String(ex.statut_pv || '')).toUpperCase();
+        if (statut === 'Vide' || statut === 'VIDE') statut = ''; // DIS normalisé en 'vide' par le parser
+        if (statut === 'DIS') statut = ''; // DIS = pas de note, épreuve exclue
+        if (statut === 'NOTE') {
+          const note = (ex._simulee === 'note') ? Number(ex.note_recalc) : Number(ex.note_recalc);
+          notes.push({ coef: coef, note: note });
+          nNotes++;
+          continue;
+        }
+        if (statut === 'ABI') nAbseences++;
+        if (statut === 'ABJ') nAbseences++;
+        if (type === 'SC') {
+          if (statut === 'ABI') { notes.push({ coef: coef, note: 0.0 }); nNotes++; }
+          // ABJ sur SC → retirée ; case vide → exclue.
+        } else {
+          // AC
+          if (statut === 'ABI') enDEF = true;
+          else if (statut === 'ABJ') enDEF = true; // DEF par défaut (règlement)
+          // case vide → exclue.
+        }
+      }
+
+      // Toutes épreuves en absence sans aucune note → DEF UE.
+      if (nAbseences > 0 && notes.length === 0) {
+        out.ues.push({ moyenne: null, statut: 'DEF', defaut: true, ueDef: true, simulee: true, modifiees: modifiees });
+        semDef = true; ueManquantes++;
+        continue;
+      }
+      // Aucune note du tout → PV conservé, pas de recalcul.
+      if (notes.length === 0) {
+        out.ues.push({ moyenne: up.note, statut: up.resultat || null, simulee: false });
+        continue;
+      }
+      // DEF quelconque → UE défaillante, sans moyenne.
+      if (enDEF) {
+        out.ues.push({ moyenne: null, statut: 'DEF', defaut: true, ueDef: true, simulee: true, modifiees: modifiees });
+        semDef = true; ueManquantes++;
+        continue;
+      }
+
+      // ECTS de l'UE = Σ coef_mcc de toutes ses épreuves (règle faculté).
+      let ects = 0;
+      for (const ex of exams) {
+        if (ex.coef_mcc !== null && ex.coef_mcc !== undefined) ects += Number(ex.coef_mcc);
+      }
+      if (!(ects > 0)) ects = Number(up.credits) || 0;
+
+      // Option « valider UE » — réservée aux cas liminaires : la moyenne UE
+      // doit déjà être >= 9,95 et < 10. Le delta minimal (pas de 0,01) est
+      // ajouté à la note notée la plus basse pour que la moyenne affiche
+      // exactement 10,000 (notes à 3 décimales, plafond 20/20).
+      if (ov && ov.validerUe && notes.length >= 2) {
+        const somCue = notes.reduce((a, n) => a + n.coef, 0);
+        const somNue = notes.reduce((a, n) => a + n.note * n.coef, 0);
+        const moyAvant = somCue > 0 ? somNue / somCue : 0;
+        if (moyAvant >= 9.95 && moyAvant < 10) {
+          // Indices des épreuves comptant comme note (overrides compris).
+          const idxNotes = [];
+          exams.forEach((ex, i) => {
+            if (ex.note_recalc === null || ex.note_recalc === undefined) return;
+            if (ex.statut_pv !== 'note' && ex._simulee !== 'note') return;
+            idxNotes.push(i);
+          });
+          // Note la plus basse.
+          let idxMin = -1, noteMin = Infinity;
+          idxNotes.forEach((i) => {
+            const n = Number(exams[i].note_recalc);
+            if (n < noteMin) { noteMin = n; idxMin = i; }
+          });
+          if (idxMin >= 0) {
+            const cMin = Number(exams[idxMin].coef_mcc) || 1;
+            // Recherche du delta minimal (pas de 0,01) tel que la moyenne
+            // recalculée affiche exactement 10,000 (round à 3 décimales).
+            let trouve = false;
+            for (let d1000 = 1; d1000 <= 20000 && !trouve; d1000++) {
+              const candidate = Math.round((noteMin + d1000 / 1000) * 1000) / 1000;
+              if (candidate > 20) break;
+              let somC2 = 0, somN2 = 0;
+              idxNotes.forEach((i) => {
+                const c = Number(exams[i].coef_mcc) || 1;
+                const v = (i === idxMin) ? candidate : Number(exams[i].note_recalc);
+                somC2 += c;
+                somN2 += v * c;
+              });
+              if (somC2 > 0 && Math.round((somN2 / somC2) * 1000) / 1000 >= 10) {
+                exams[idxMin].note_recalc = candidate;
+                exams[idxMin]._simulee = 'note';
+                exams[idxMin].statut_pv = 'note';
+                modifiees.push({ examIdx: idxMin, libelle: exams[idxMin].libelle, action: 'validerUe', valeur: candidate });
+                trouve = true;
+              }
+            }
+            // Si aucun delta ne suffit (plafond 20 atteint) : rien n'est modifié.
+          }
+        }
+      }
+
+      // Recalcul OBLIGATOIRE des notes effectives après « valider UE » :
+      // sans ce bloc, la moyenne finale utiliserait l'ancienne liste `notes`
+      // (note non relevée) alors que `exams` porte déjà la valeur modifiée.
+      if (modifiees.some((m) => m.action === 'validerUe')) {
+        notes.length = 0;
+        for (const ex of exams) {
+          const st = (ex._simulee !== undefined ? ex._simulee : String(ex.statut_pv || '')).toUpperCase();
+          if (st === 'NOTE') {
+            notes.push({ coef: Number(ex.coef_mcc) || 1, note: Number(ex.note_recalc) });
+          } else if (st === 'ABI' && String(ex.type || '').toUpperCase() === 'SC') {
+            notes.push({ coef: Number(ex.coef_mcc) || 1, note: 0 });
+          }
+          // ABJ / DIS / ABI sur AC / vide : exclues (pas de note).
+        }
+      }
+
+      // Note unique résiduale → DEF.
+      if (notes.length === 1) {
+        out.ues.push({ moyenne: null, statut: 'DEF', defaut: true, ueDef: true, simulee: true, modifiees: modifiees });
+        semDef = true; ueManquantes++;
+        continue;
+      }
+
+      // Moyenne pondérée.
+      const somCUe = notes.reduce((a, n) => a + n.coef, 0);
+      const somNUe = notes.reduce((a, n) => a + n.note * n.coef, 0);
+      const moy = somCUe > 0 ? somNUe / somCUe : null;
+      out.ues.push({ moyenne: moy, statut: moy !== null && moy >= 10 ? 'ACQ' : 'report', defaut: false, ueDef: false, ects: ects, simulee: true, modifiees: modifiees });
+      somC += ects;
+      somN += (moy || 0) * ects;
+    }
+
+    if (semDef) {
+      out.semestre = { statut: 'DEF', moyenne: null };
+    } else if (somC > 0 && ueManquantes === 0) {
+      const m = somN / somC;
+      out.semestre = { statut: m >= 10 ? 'ACQ' : 'report', moyenne: m };
+    } else {
+      out.semestre = { statut: null, moyenne: null };
+    }
+    return out;
+  }
+  window.simulateStudent = simulateStudent;
+  window.setSimu = setSimu;
+  window.clearSimu = clearSimu;
+  window.simuAt = simuAt;
+
   function openStudent(id, nom, prenom) {
     try {
       openStudentInner(id, nom, prenom);
@@ -1792,6 +2030,12 @@
       }
     }
 
+    // Patch B2 : si des simulations existent pour cet étudiant, on recalcule
+    // tout et la fiche affiche les valeurs simulées (marqueurs « (sim) »).
+    const aSimu = !!(notesMode === 'recalc' && rc && simuOverrides[sIdx] &&
+      Object.keys(simuOverrides[sIdx]).length > 0);
+    const sim = aSimu ? simulateStudent(sIdx) : null;
+
     const ueRows = DATA.ues.map((ue, i) => {
       const u = (s.ues || [])[i];
       if (!u) return '';
@@ -1809,38 +2053,74 @@
       let rcStatutCell = '<td class="muted">—</td>';
       const r = (notesMode === 'recalc') ? rcUes[i] : null;
       if (r) {
-        const moyNum = (r.moyenne !== null && r.moyenne !== undefined) ? Number(r.moyenne) : null;
+        // Valeurs affichées : simulées si l'UE a été recalculée par le
+        // simulateur, sinon valeurs serveur.
+        const su = (sim && sim.ues[i] && sim.ues[i].simulee) ? sim.ues[i] : null;
+        const moyEff = su ? su.moyenne : (r.moyenne !== null && r.moyenne !== undefined ? r.moyenne : null);
+        const statEff = su ? su.statut : r.statut;
+
+        const moyNum = (moyEff !== null && moyEff !== undefined && !isNaN(Number(moyEff))) ? Number(moyEff) : null;
         const moyPvNum = (u.note !== null && u.note !== undefined) ? Number(u.note) : null;
         const bothKnown = moyPvNum !== null && moyNum !== null && !isNaN(moyPvNum) && !isNaN(moyNum);
         const moyChanged = bothKnown ? Math.abs(moyPvNum - moyNum) > 0.0005 : false;
-        const moy = (r.moyenne !== null && r.moyenne !== undefined) ? fmt(r.moyenne, 3) : (r.statut ? badge(r.statut) : '—');
+        const moy = (moyEff !== null && moyEff !== undefined) ? fmt(moyEff, 3) : (statEff ? badge(statEff) : '—');
         const moyPv = (u.note !== null && u.note !== undefined) ? fmt(u.note, 3)
           : (u.noteRaw ? String(u.noteRaw) : '—');
         const moyCls = bothKnown ? (moyChanged ? 'recalc-diff' : 'recalc-same') : '';
-        rcNoteCell = '<td class="' + moyCls + '" title="Note UE dans le PV : ' + esc(moyPv) + '">' + moy + '</td>';
-        let stat = r.statut ? badge(r.statut) : '—';
-        if (r.juryDecision) stat += ' ' + badge(r.juryDecision);
-        if (r.defaut) stat += ' <span class="muted" title="UE en défaut par règle">défaut</span>';
-        const exDetail = (r.examens || []).filter(Boolean).map((ex) => {
+        const simTag = su ? ' <span class="muted" title="Valeur simulée (simulation jury)">(sim)</span>' : '';
+        rcNoteCell = '<td class="' + moyCls + '" title="Note UE dans le PV : ' + esc(moyPv) + '">' + moy + simTag + '</td>';
+        const statAff = su ? (su.statut === 'report' ? 'NACQ' : su.statut) : statEff;
+        let stat = statAff ? badge(statAff) : '—';
+        if (!su && r.juryDecision) stat += ' ' + badge(r.juryDecision);
+        const def = su ? su.defaut : r.defaut;
+        if (def) stat += ' <span class="muted" title="UE en défaut par règle">défaut</span>';
+        const ovUe = simuAt(sIdx, i);
+        const exDetail = (r.examens || []).filter(Boolean).map((ex, j) => {
+          const ovEx = (ovUe && ovUe.examens && ovUe.examens[j]) || {};
           const coefTxt = (ex.coef_mcc !== null && ex.coef_mcc !== undefined)
             ? ' (' + esc(ex.type || '?') + '/' + fmt(ex.coef_mcc, 2).replace(/,00$/, '') + ')'
             : '';
-          const val = (ex.note_recalc !== null && ex.note_recalc !== undefined)
-            ? fmt(ex.note_recalc, 3)
-            : badge(ex.statut_pv);
+          const simEx = (sim && sim.ues[i] && Array.isArray(sim.ues[i].modifiees))
+            ? sim.ues[i].modifiees.find((m) => m.examIdx === j && m.action === 'validerUe')
+            : null;
+          const val = (ovEx.note !== undefined && ovEx.note !== null && ovEx.note !== '')
+            ? '<b style="color:#dc2626">' + fmt(ovEx.note, 3) + ' (sim)</b>'
+            : (ovEx.mention && ovEx.mention !== '')
+              ? '<b style="color:#dc2626">' + esc(ovEx.mention) + ' (sim)</b>'
+              : simEx
+                ? '<b style="color:#dc2626">' + fmt(simEx.valeur, 3) + ' (sim)</b>'
+                : (ex.note_recalc !== null && ex.note_recalc !== undefined)
+                  ? fmt(ex.note_recalc, 3)
+                  : badge(ex.statut_pv);
           const pvSame = (ex.note_pv !== null && ex.note_pv !== undefined) &&
             (ex.note_recalc !== null && ex.note_recalc !== undefined) &&
             Math.abs(Number(ex.note_pv) - Number(ex.note_recalc)) <= 0.0005;
           const changed = !pvSame && ex.traitement && ex.traitement !== 'note';
+          const noteCourante = (ovEx.note !== undefined && ovEx.note !== null && ovEx.note !== '')
+            ? ovEx.note : (simEx ? simEx.valeur : (ex.note_recalc !== null && ex.note_recalc !== undefined ? ex.note_recalc : ''));
+          const mentionCourante = ovEx.mention || '';
+          const ctrl = '<span style="white-space:nowrap">' +
+            '<select data-simu-mention="' + i + ',' + j + '" style="padding:1px 3px;font-size:11px">' +
+            '<option value=""' + (mentionCourante === '' ? ' selected' : '') + '>—</option>' +
+            '<option value="ABI"' + (mentionCourante === 'ABI' ? ' selected' : '') + '>ABI</option>' +
+            '<option value="ABJ"' + (mentionCourante === 'ABJ' ? ' selected' : '') + '>ABJ</option>' +
+            '<option value="DIS"' + (mentionCourante === 'DIS' ? ' selected' : '') + '>DIS</option>' +
+            '</select> ' +
+            '<input type="number" data-simu-note="' + i + ',' + j + '" step="0.25" min="0" max="20" ' +
+            'value="' + esc(noteCourante) + '" placeholder="note" ' +
+            'style="width:52px;padding:1px 3px;font-size:11px"></span>';
           return '<span' + (changed ? ' class="exam-changed"' : '') +
             ' title="' + esc(traitLabel(ex.traitement)) +
             (ex.appariement_statut === 'suggere' ? ' — appariement suggéré, à valider' :
               ex.appariement_statut === 'valide' ? ' — appariement validé' : '') + '">' +
-            esc(ex.libelle || '?') + coefTxt + ' : ' + val +
+            esc(ex.libelle || '?') + coefTxt + ' : ' + val + ' ' + ctrl +
             '</span>';
         }).join('<br>');
+        const validerUeCtrl = '<label style="display:inline-block;margin-top:4px;font-size:11.5px">' +
+          '<input type="checkbox" data-simu-valider="' + i + '"' + (ovUe && ovUe.validerUe ? ' checked' : '') + '> valider UE</label>';
         rcStatutCell = '<td class="exams-cell">' + stat +
-          (exDetail ? '<br>' + exDetail : '') + '</td>';
+          (exDetail ? '<br>' + exDetail : '') +
+          '<br>' + validerUeCtrl + '</td>';
       }
 
       return '<tr' + (isBad ? ' class="ue-problem"' : '') + '>' +
@@ -1876,12 +2156,23 @@
         }
         for (const w of (r.avertissements || [])) warns.push(esc(w));
       }
+      // Ligne « simulation active » dans le bandeau (patch B2).
+      const simLine = (sim && sim.semestre)
+        ? '<br><b>Simulation jury active</b> — semestre simulé : ' +
+        (sim.semestre.statut ? badge(sim.semestre.statut === 'report' ? 'AJ' : sim.semestre.statut) : '—') +
+        ((sim.semestre.moyenne !== null && sim.semestre.moyenne !== undefined)
+          ? ' · moyenne ' + fmt(sim.semestre.moyenne, 3) : '')
+        : '';
       rcBanner = '<div class="warn" style="border-radius:10px;margin:8px 0">' +
         '<b>Recalcul MCC</b> — ' + nbModif + ' UE affectée(s) par les règles ABI/ABJ/DIS · ' +
         nbSugg + ' épreuve(s) appairée(s) automatiquement (suggestion à valider par le jury)' +
         (jury.length ? '<br>Décisions jury : ' + jury.join(' ') : '') +
         (warns.length ? '<br><span class="muted">Avertissements : ' + warns.join(' · ') + '</span>' : '') +
-        '</div>';
+        simLine +
+        '</div>' +
+        ((simuOverrides[sIdx] && Object.keys(simuOverrides[sIdx]).length > 0)
+          ? '<div style="margin:4px 0;text-align:right"><button class="btn small ghost" id="simuReset" title="N\'annule que les simulations de cet étudiant">Réinitialiser la simulation de cet étudiant</button></div>'
+          : '');
     }
 
     const showRc = !!(rc) && notesMode === 'recalc';
@@ -1890,7 +2181,7 @@
       : '<th style="display:none"></th><th style="display:none"></th>';
 
     document.getElementById('modalContent').innerHTML =
-      '<h2>' + esc(s.prenom) + ' ' + esc(s.nom) + ' ' + badge(sem.resultat) +
+      '<h2>' + esc(s.prenom) + ' ' + esc(s.nom) + ' ' + badge(sim && sim.semestre && sim.semestre.statut ? (sim.semestre.statut === 'report' ? 'AJ' : sim.semestre.statut) : sem.resultat) +
       (s.isRedoublant ? ' <span class="badge b-RED">Redoublant</span>' : '') + '</h2>' +
       '<div class="student-info">' +
       '<span>N°Etu : <b class="mono">' + esc(s.id) + '</b></span>' +
@@ -1908,6 +2199,47 @@
     document.getElementById('modal').classList.remove('hidden');
 
     initNotesToggle(() => openStudent(id, nom, prenom));
+
+    // Branchement des champs de simulation : chaque modification enregistre
+    // l'override puis recharge la fiche (le recalcul en direct s'affiche).
+    const modalEl = document.getElementById('modalContent');
+    modalEl.querySelectorAll('[data-simu-mention]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const parts = sel.dataset.simuMention.split(',').map(Number);
+        const i = parts[0], j = parts[1];
+        const ov = simuAt(sIdx, i) || {};
+        ov.examens = ov.examens || {};
+        ov.examens[j] = sel.value ? { mention: sel.value } : {};
+        setSimu(sIdx, i, ov);
+        openStudent(id, nom, prenom);
+      });
+    });
+    modalEl.querySelectorAll('[data-simu-note]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const parts = inp.dataset.simuNote.split(',').map(Number);
+        const i = parts[0], j = parts[1];
+        const v = inp.value.trim();
+        const ov = simuAt(sIdx, i) || {};
+        ov.examens = ov.examens || {};
+        ov.examens[j] = v === '' ? {} : { note: Number(v) };
+        setSimu(sIdx, i, ov);
+        openStudent(id, nom, prenom);
+      });
+    });
+    modalEl.querySelectorAll('[data-simu-valider]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const i = Number(chk.dataset.simuValider);
+        setSimu(sIdx, i, { validerUe: chk.checked });
+        openStudent(id, nom, prenom);
+      });
+    });
+    const simuResetBtn = document.getElementById('simuReset');
+    if (simuResetBtn) {
+      simuResetBtn.addEventListener('click', () => {
+        clearSimu(sIdx);
+        openStudent(id, nom, prenom);
+      });
+    }
   }
 
   function initSearch() {
@@ -2096,6 +2428,8 @@
       .then((j) => {
         if (!j.ok) throw new Error(j.error || 'Erreur inattendue du serveur.');
         DATA = j.data;
+        window.APO_DATA = DATA;
+        window.APO_SIMU = { get: () => simuOverrides, save: saveSimuOverrides };
         MULTI = j.multi || null;
         _recalcAgg = null;
         renderOverview();
