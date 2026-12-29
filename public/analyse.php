@@ -41,6 +41,7 @@ if ($path === null || !is_file($path)) {
     </div>
     <button class="btn ghost" id="thresholdBtn" title="Seuils de coloration (ACQ %, σ)">⚙</button>
     <a id="exportAll" class="btn" href="#">⬇ Tout (ZIP)</a>
+    <a id="exportSimuJury" class="btn ghost" href="#" style="display:none" title="Exporter les simulations jury au format CSV (Excel)">⬇ Modifs jury (CSV)</a>
     <a class="btn ghost" href="index.php">Nouvelle analyse</a>
   </div>
 </header>

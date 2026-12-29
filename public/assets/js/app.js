@@ -388,6 +388,130 @@
     }
   }
 
+  /* ---------- export des modifications jury (patch C) ----------
+   * Parcourt les étudiants AVEC simulations (simuOverrides) et produit un
+   * CSV (;) ouvrable dans Excel : une ligne par modification d'épreuve. */
+  function exportSimulationsJury() {
+    const etudiantsSimules = Object.keys(simuOverrides);
+    if (etudiantsSimules.length === 0) {
+      alert('Aucune simulation à exporter.');
+      return;
+    }
+    const lignes = [];
+    const csvCell = (v) => {
+      const s = String(v === null || v === undefined ? '' : v);
+      return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const fmt3 = (v) => (v !== null && v !== undefined && !isNaN(Number(v)))
+      ? fmt(v, 3).replace(',', '.')
+      : '';
+    // Note d'épreuve « avant » : la mention d'origine (ABI/ABJ) prime sur la
+    // note recalculée serveur — un ABI sur SC affiche « ABI » (note PV) et
+    // non le 0 calculé par la règle.
+    const avantEpreuve = (exServer) => {
+      if (!exServer) return '';
+      const st = String(exServer.statut_pv || '').toUpperCase();
+      if (st === 'ABI' || st === 'ABJ') return st;
+      if (exServer.note_recalc !== null && exServer.note_recalc !== undefined) {
+        return fmt3(exServer.note_recalc);
+      }
+      return '';
+    };
+    for (const idxStr of etudiantsSimules) {
+      const i = Number(idxStr);
+      const s = (DATA.students || [])[i];
+      if (!s) continue;
+      const sim = simulateStudent(i);
+      if (!sim) continue;
+      const rcStu = (DATA.recalculs || [])[i] || null;
+      const rcUes = (rcStu && Array.isArray(rcStu.ues)) ? rcStu.ues : [];
+      // Semestre serveur (avant simulation).
+      const semAvant = rcStu && rcStu.semestre ? rcStu.semestre : null;
+      const semMoyAvant = semAvant && semAvant.moyenne !== null && semAvant.moyenne !== undefined
+        ? semAvant.moyenne : null;
+      const semStatutAvant = semAvant ? (semAvant.statut === 'report' ? 'AJ' : (semAvant.statut || '')) : '';
+      // Semestre simulé (après simulation).
+      const semApres = sim.semestre || null;
+      const semMoyApres = semApres && semApres.moyenne !== null && semApres.moyenne !== undefined
+        ? semApres.moyenne : null;
+      const semStatutApres = semApres ? (semApres.statut === 'report' ? 'AJ' : (semApres.statut || '')) : '';
+      for (const [ueIdxStr, ov] of Object.entries(simuOverrides[i] || {})) {
+        const k = Number(ueIdxStr);
+        const r = rcUes[k] || null;
+        const su = (sim.ues[k] && sim.ues[k].simulee) ? sim.ues[k] : null;
+        const ueCode = ((DATA.ues || [])[k] || {}).code || '';
+        const ueName = ((DATA.ues || [])[k] || {}).name || '';
+        const moyAvant = r && r.moyenne !== null && r.moyenne !== undefined ? r.moyenne : null;
+        const moyApres = su ? su.moyenne : null;
+        const statAvant = r ? (r.statut === 'report' ? 'NACQ' : (r.statut || '')) : '';
+        const statApres = su ? (su.statut === 'report' ? 'NACQ' : (su.statut || '')) : '';
+        // Modifications d'épreuves (note ou mention).
+        if (ov.examens) {
+          for (const [exIdxStr, patch] of Object.entries(ov.examens)) {
+            const j = Number(exIdxStr);
+            const exServer = r && Array.isArray(r.examens) ? r.examens[j] : null;
+            const libelle = exServer ? (exServer.libelle || '') : '';
+            if (patch.note !== undefined && patch.note !== null && patch.note !== '') {
+              lignes.push([s.id, s.nom, s.prenom, ueCode + ' — ' + ueName, libelle,
+                'Note saisie', avantEpreuve(exServer), fmt3(patch.note),
+              fmt3(moyAvant), fmt3(moyApres), statAvant, statApres,
+              fmt3(semMoyAvant), fmt3(semMoyApres), semStatutAvant, semStatutApres]);
+            } else if (patch.mention) {
+              lignes.push([s.id, s.nom, s.prenom, ueCode + ' — ' + ueName, libelle,
+                'Mention', avantEpreuve(exServer), String(patch.mention).toUpperCase(),
+              fmt3(moyAvant), fmt3(moyApres), statAvant, statApres,
+              fmt3(semMoyAvant), fmt3(semMoyApres), semStatutAvant, semStatutApres]);
+            }
+          }
+        }
+        // Modification « valider UE » : la note d'origine est récupérée
+        // depuis les épreuves serveur (l'épreuve relevée porte le même
+        // libellé) — plus de case « Valeur avant » vide.
+        if (su && Array.isArray(su.modifiees)) {
+          for (const mod of su.modifiees) {
+            if (mod.action !== 'validerUe') continue;
+            let avantNote = '';
+            if (r && Array.isArray(r.examens)) {
+              for (const ex of r.examens) {
+                if (ex.libelle === mod.libelle &&
+                  ex.note_recalc !== null && ex.note_recalc !== undefined) {
+                  avantNote = fmt3(ex.note_recalc);
+                  break;
+                }
+              }
+            }
+            lignes.push([s.id, s.nom, s.prenom, ueCode + ' — ' + ueName, mod.libelle || '',
+              'Note (relevé pour valider UE)', avantNote, fmt3(mod.valeur),
+            fmt3(moyAvant), fmt3(moyApres), statAvant, statApres,
+            fmt3(semMoyAvant), fmt3(semMoyApres), semStatutAvant, semStatutApres]);
+          }
+        }
+      }
+    }
+    if (lignes.length === 0) {
+      alert('Aucune modification à exporter.');
+      return;
+    }
+    const entete = ['N°Etu', 'Nom', 'Prénom', 'UE', 'Épreuve', 'Action',
+      'Note avant', 'Note après', 'Moy. UE avant', 'Moy. UE après',
+      'Statut UE avant', 'Statut UE après',
+      'Moy. semestre avant', 'Moy. semestre après',
+      'Statut semestre avant', 'Statut semestre après'];
+    const csv = '\uFEFF' + [entete].concat(lignes)
+      .map((l) => l.map(csvCell).join(';')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'modifications_jury_' +
+      (DATA.meta.fileNameParsed && DATA.meta.fileNameParsed.parcours
+        ? DATA.meta.fileNameParsed.parcours : 'parcours') +
+      '_' + new Date().toISOString().split('T')[0] + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  window.exportSimulationsJury = exportSimulationsJury;
+
   function renderOverviewInner() {
     destroyAllCharts();
     const m = DATA.meta;
@@ -407,6 +531,17 @@
     bits.push(m.nbUe + ' UE');
     document.getElementById('fileMeta').textContent = bits.join('  ·  ');
     document.getElementById('exportAll').href = 'api/export.php?token=' + TOKEN + '&type=zip';
+
+    // Bouton « Exporter les modifications jury » (uniquement si des
+    // simulations existent — patch C).
+    const simuExportBtn = document.getElementById('exportSimuJury');
+    if (simuExportBtn) {
+      simuExportBtn.style.display = (Object.keys(simuOverrides).length > 0) ? '' : 'none';
+      simuExportBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        exportSimulationsJury();
+      });
+    }
 
     document.getElementById('warnings').innerHTML = (DATA.warnings || [])
       .map((x) => '<div class="warn">⚠ ' + esc(x) + '</div>').join('');
@@ -1976,7 +2111,8 @@
       const somCUe = notes.reduce((a, n) => a + n.coef, 0);
       const somNUe = notes.reduce((a, n) => a + n.note * n.coef, 0);
       const moy = somCUe > 0 ? somNUe / somCUe : null;
-      out.ues.push({ moyenne: moy, statut: moy !== null && moy >= 10 ? 'ACQ' : 'report', defaut: false, ueDef: false, ects: ects, simulee: true, modifiees: modifiees });
+      const moyAffichee = moy !== null ? Math.round(moy * 1000) / 1000 : null;
+      out.ues.push({ moyenne: moy, statut: moyAffichee !== null && moyAffichee >= 10 ? 'ACQ' : 'report', defaut: false, ueDef: false, ects: ects, simulee: true, modifiees: modifiees });
       somC += ects;
       somN += (moy || 0) * ects;
     }
@@ -1985,7 +2121,8 @@
       out.semestre = { statut: 'DEF', moyenne: null };
     } else if (somC > 0 && ueManquantes === 0) {
       const m = somN / somC;
-      out.semestre = { statut: m >= 10 ? 'ACQ' : 'report', moyenne: m };
+      const mAffiche = Math.round(m * 1000) / 1000;
+      out.semestre = { statut: mAffiche >= 10 ? 'ACQ' : 'report', moyenne: m };
     } else {
       out.semestre = { statut: null, moyenne: null };
     }
