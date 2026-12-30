@@ -42,6 +42,7 @@ if ($path === null || !is_file($path)) {
           autocomplete="off">
         <div id="searchResults" class="search-results hidden"></div>
       </div>
+      <button class="btn ghost" id="legendBtn" title="Légende des codes (SC, AC, DIS, ABI, ABJ)">Légende</button>
       <button class="btn ghost" id="thresholdBtn" title="Seuils de coloration (ACQ %, σ)">⚙</button>
       <a id="exportStats" class="btn" href="#"
         title="Exporter les statistiques du semestre en PDF (KPIs, histogramme, stats par UE)">⬇ Stats (PDF)</a>
@@ -76,6 +77,75 @@ if ($path === null || !is_file($path)) {
         <button class="btn" id="thApply">Appliquer</button>
         <button class="btn ghost" id="thReset">Réinitialiser (40 / 80 / 3)</button>
       </div>
+    </div>
+  </div>
+<div id="legendModal" class="modal hidden">
+    <div class="modal-box small">
+      <button class="modal-close" id="legendClose" title="Fermer">×</button>
+      <h1>Légende</h1>
+      <h2>Epreuves</h2>
+      <table class="data-table">
+        <tbody>
+          <tr>
+            <td><b>SC</b></td>
+            <td>Sans convocation</td>
+          </tr>
+          <tr>
+            <td><b>AC</b></td>
+            <td>Avec convocation</td>
+          </tr>
+          <tr>
+            <td><b>DIS</b></td>
+            <td>Dispensé</td>
+          </tr>
+          <tr>
+            <td><b>ABI</b></td>
+            <td>Absence injustifiée</td>
+          </tr>
+          <tr>
+            <td><b>ABJ</b></td>
+            <td>Absence justifiée</td>
+          </tr>
+        </tbody>
+      </table>
+      <h2 style="margin-top:16px">UE</h2>
+      <table class="data-table">
+        <tbody>
+          <tr>
+            <td><b>ACQ</b></td>
+            <td>Acquis</td>
+          </tr>
+          <tr>
+            <td><b>NACQ</b></td>
+            <td>Non acquis</td>
+          </tr>
+        </tbody>
+      </table>      
+      <h2 style="margin-top:16px">Semestre</h2>
+      <table class="data-table">
+        <tbody>
+          <tr>
+            <td><b>ADM</b></td>
+            <td>Admis</td>
+          </tr>
+          <tr>
+            <td><b>AJ</b></td>
+            <td>Ajourné</td>
+          </tr>
+          <tr>
+            <td><b>DEF</b></td>
+            <td>Défaillant</td>
+          </tr>
+        </tbody>
+      </table>      
+      <h3 style="margin-top:16px">Règles de calcul</h3>
+      <ul style="font-size:13px">
+        <li>ABI sur épreuve SC → note 0/20.</li>
+        <li>ABJ sur épreuve SC → épreuve retirée du calcul.</li>
+        <li>ABI sur épreuve AC → UE en défaut (DEF).</li>
+        <li>ABJ sur épreuve AC = ABJ à épreuve et substitution→ UE en défaut (DEF).</li>
+        <li>UE avec une seule note notée (autres épreuves en DIS/absence) → DEF obligatoire, moyenne non calculée.</li>
+      </ul>
     </div>
   </div>
   <script src="assets/libs/chart.umd.js"></script>

@@ -967,10 +967,14 @@
         const exPv = examsPv[k] || {};
         const statutOriginal = exRc.appariement_statut || 'echec';
         const statut = getAppariementStatut(ue.code, exPv.name || exPv.code || '—', statutOriginal);
-        if (statutOriginal === 'auto') totalAuto++;
-        else if (statutOriginal === 'suggere') totalSuggere++;
-        else if (statutOriginal === 'echec') totalEchec++;
-        else if (statutOriginal === 'valide') totalValide++;
+        // Le compteur suit le statut EFFECTIF (corrections locales incluses) :
+        // une épreuve validée localement compte dans « validés », plus dans
+        // « suggérés » (avant, seul le statut serveur était compté — d'où le
+        // décompte figé en tête de tuile).
+        if (statut === 'auto') totalAuto++;
+        else if (statut === 'suggere') totalSuggere++;
+        else if (statut === 'echec') totalEchec++;
+        else if (statut === 'valide') totalValide++;
         const key = getAppariementKey(ue.code, exPv.name || exPv.code || '—');
         const correction = appariementsCorrections[key];
         ueGroup.exams.push({
@@ -2466,6 +2470,15 @@
       THRESH = { acqLow: 40, acqHigh: 80, sigma: 3 };
       fill();
     });
+    
+    // Modale Légende (mêmes codes sur les deux pages).
+    const legendBtn = document.getElementById('legendBtn');
+    const legendModal = document.getElementById('legendModal');
+    if (legendBtn && legendModal) {
+      legendBtn.addEventListener('click', () => legendModal.classList.remove('hidden'));
+      document.getElementById('legendClose').addEventListener('click', () => legendModal.classList.add('hidden'));
+      legendModal.addEventListener('click', (e) => { if (e.target === legendModal) legendModal.classList.add('hidden'); });
+    }
   }
 
   function exportReferentiel() {
@@ -2565,8 +2578,10 @@
       .then((j) => {
         if (!j.ok) throw new Error(j.error || 'Erreur inattendue du serveur.');
         DATA = j.data;
-        window.APO_DATA = DATA;
-        window.APO_SIMU = { get: () => simuOverrides, save: saveSimuOverrides };
+        if (new URLSearchParams(window.location.search).has('debug')) {
+          window.APO_DATA = DATA;
+          window.APO_SIMU = { get: () => simuOverrides, save: saveSimuOverrides };
+        }
         MULTI = j.multi || null;
         _recalcAgg = null;
         renderOverview();

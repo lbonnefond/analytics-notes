@@ -2,6 +2,7 @@
 /vendor/
 
 # Résultats et exports générés
+/storage/
 /storage/*.json
 /output/
 /tmp/
