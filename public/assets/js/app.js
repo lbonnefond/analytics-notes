@@ -530,7 +530,7 @@
     bits.push('Effectif ' + m.effectif);
     bits.push(m.nbUe + ' UE');
     document.getElementById('fileMeta').textContent = bits.join('  ·  ');
-    document.getElementById('exportAll').href = 'api/export.php?token=' + TOKEN + '&type=zip';
+    document.getElementById('exportStats').href = 'api/export_stats.php?token=' + encodeURIComponent(TOKEN);
 
     // Bouton « Exporter les modifications jury » (uniquement si des
     // simulations existent — patch C).
